@@ -57,6 +57,8 @@ async function main(): Promise<void> {
   process.once("SIGTERM", () => shutdown("SIGTERM"));
   process.once("SIGINT", () => shutdown("SIGINT"));
 
+  startKeepAlive();
+
   if (!botEnabled) {
     console.log("WhatsApp bot disabled (WHATSAPP_BOT_ENABLED=false); serving the website only.");
     return;
@@ -69,6 +71,28 @@ async function main(): Promise<void> {
     botStatus = { state: "crashed" };
     console.error("The WhatsApp bot stopped with an error; the website keeps running.");
   });
+}
+
+/**
+ * Render's free plan sleeps a web service after 15 minutes without inbound traffic, which would
+ * drop the WhatsApp connection. Ping our own public URL (through Render's proxy, like a visitor)
+ * every 10 minutes. RENDER_EXTERNAL_URL is set by Render; KEEP_ALIVE_URL overrides it.
+ */
+function startKeepAlive(): void {
+  const base = (process.env.KEEP_ALIVE_URL || process.env.RENDER_EXTERNAL_URL || "").trim().replace(/\/$/, "");
+  if (!base || process.env.KEEP_ALIVE === "false") return;
+  const intervalMs = Math.max(60_000, Number(process.env.KEEP_ALIVE_INTERVAL_MS) || 10 * 60_000);
+  const ping = async () => {
+    try {
+      const response = await fetch(`${base}/healthz`, { signal: AbortSignal.timeout(30_000), headers: { "user-agent": "isitreal-keep-alive" } });
+      console.log(`Keep-alive ping: HTTP ${response.status}.`);
+    } catch {
+      console.warn("Keep-alive ping failed.");
+    }
+  };
+  setInterval(() => { void ping(); }, intervalMs).unref();
+  setTimeout(() => { void ping(); }, 30_000).unref();
+  console.log(`Keep-alive: pinging ${base}/healthz every ${Math.round(intervalMs / 60_000)} minutes.`);
 }
 
 main().catch((error: unknown) => {
