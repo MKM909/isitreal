@@ -139,9 +139,11 @@ function useBaseSize() {
  *   in    — the slot re-opens, then the new icon scales back up with a little jump before resting
  */
 type Phase = "idle" | "out" | "gone" | "in";
-const OUT_MS = 320;
-const COLLAPSE_MS = 420;
-const IN_MS = 950;
+const OUT_MS = 650;
+const COLLAPSE_MS = 600;
+const POP_IN_MS = 1100;
+const POP_IN_DELAY_MS = 250;
+const IN_MS = POP_IN_DELAY_MS + POP_IN_MS + 100;
 
 export function PlatformDock() {
   const { ref: dockRef, seen, visible } = useInView<HTMLDivElement>();
@@ -171,7 +173,7 @@ export function PlatformDock() {
         setSlotIsToday((today) => !today);
         setPhase("gone");
       }],
-      gone: [COLLAPSE_MS, () => setPhase("in")],
+      gone: [COLLAPSE_MS + 150, () => setPhase("in")], // brief hold while the pill hugs the other icons
       in: [IN_MS, () => setPhase("idle")],
     };
     const [delay, advance] = next[phase];
@@ -192,11 +194,11 @@ export function PlatformDock() {
   const slotCollapsed = phase === "gone";
   const slotAnimation =
     phase === "out"
-      ? `dock-pop-out ${OUT_MS}ms cubic-bezier(0.4, 0, 1, 1) both`
+      ? `dock-pop-out ${OUT_MS}ms cubic-bezier(0.45, 0, 0.55, 1) both`
       : phase === "gone"
         ? undefined
         : phase === "in"
-          ? `dock-pop-in 700ms cubic-bezier(0.34, 1.2, 0.64, 1) 180ms both`
+          ? `dock-pop-in ${POP_IN_MS}ms ease-in-out ${POP_IN_DELAY_MS}ms both`
           : undefined;
 
   return (
@@ -258,13 +260,13 @@ export function PlatformDock() {
                   ref={(el) => {
                     itemRefs.current[index] = el;
                   }}
-                  style={isSlot ? { marginRight: slotCollapsed ? -gap : 0, transition: `margin ${COLLAPSE_MS}ms cubic-bezier(0.32, 0.72, 0, 1)` } : undefined}
+                  style={isSlot ? { marginRight: slotCollapsed ? -gap : 0, transition: `margin ${COLLAPSE_MS}ms cubic-bezier(0.65, 0, 0.35, 1)` } : undefined}
                 >
                   <div
                     className="relative aspect-square drop-shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
                     style={{
                       width: size,
-                      transition: resizing ? `width ${COLLAPSE_MS}ms cubic-bezier(0.32, 0.72, 0, 1)` : "width 150ms ease-out",
+                      transition: resizing ? `width ${COLLAPSE_MS}ms cubic-bezier(0.65, 0, 0.35, 1)` : "width 150ms ease-out",
                     }}
                   >
                     {isSlot ? (

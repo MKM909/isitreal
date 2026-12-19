@@ -156,10 +156,9 @@ html {
 
 /* ...then the new one scales up from nothing, jumps, and settles. */
 @keyframes dock-pop-in {
-  0% { opacity: 0; transform: translateY(0) scale(0.2); }
-  45% { opacity: 1; transform: translateY(-22%) scale(1.06); }
-  70% { transform: translateY(4%) scale(0.98); }
-  85% { transform: translateY(-3%) scale(1.01); }
+  0% { opacity: 0; transform: translateY(0) scale(0.3); }
+  50% { opacity: 1; transform: translateY(-16%) scale(1.04); }
+  78% { transform: translateY(2%) scale(0.99); }
   100% { opacity: 1; transform: none; }
 }
 
