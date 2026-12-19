@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { ModelJsonRequest } from "./model";
-import { researchQuestion } from "./research";
+import { fixMojibake, researchQuestion } from "./research";
 
 test("plans searches, reads pages and answers with the sources it used", async () => {
   const queries: string[] = [];
@@ -33,4 +33,9 @@ test("says so plainly when nothing could be found", async () => {
   }, "what is this");
   assert.match(result.answer, /couldn't reach any useful results/);
   assert.equal(result.sources.length, 0);
+});
+
+test("repairs garbled currency signs in page titles", () => {
+  assert.equal(fixMojibake("Relief Support of â‚¦50,000"), "Relief Support of ₦50,000");
+  assert.equal(fixMojibake("Plain ₦50,000 title"), "Plain ₦50,000 title");
 });

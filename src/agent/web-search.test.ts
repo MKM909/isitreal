@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseBingHtml, relevantHits, WebSearchService } from "./web-search";
+import { parseBingHtml, parseGoogleNewsRss, relevantHits, WebSearchService } from "./web-search";
 
 test("uses Brave when configured and discards malformed or duplicate results", async () => {
   const requests: URL[] = [];
@@ -158,4 +158,13 @@ test("parses Bing result pages, unwraps redirect links and drops unrelated fille
   assert.equal(parsed[0]?.url, "https://fmhapr.gov.ng/nersi/");
   assert.equal(parsed[0]?.title, "NERSI relief support");
   assert.deepEqual(relevantHits("NERSI relief OPay", parsed).map((hit) => hit.url), ["https://fmhapr.gov.ng/nersi/"]);
+});
+
+test("parses Google News search results with the publisher and date", () => {
+  const xml = `<rss><channel><item><title>CBN Governor Cardoso speaks - Premium Times</title><link>https://news.google.com/rss/articles/abc?oc=5</link><pubDate>Mon, 14 Dec 2026 09:00:00 GMT</pubDate></item><item><title></title><link>x</link></item></channel></rss>`;
+  const hits = parseGoogleNewsRss(xml, 5);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0]?.title, "CBN Governor Cardoso speaks - Premium Times");
+  assert.match(hits[0]?.description ?? "", /^Published 2026-12-14/);
+  assert.equal(hits[0]?.provider, "news");
 });

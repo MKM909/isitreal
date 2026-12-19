@@ -1,6 +1,6 @@
 import { findElements, getAttribute, getText, hasClass, parseHtml } from "./html";
 
-export type SearchProvider = "brave" | "bing" | "duckduckgo" | "site";
+export type SearchProvider = "brave" | "bing" | "duckduckgo" | "site" | "news" | "wikipedia";
 
 export interface WebSearchHit {
   title: string;
@@ -48,7 +48,7 @@ export class WebSearchService {
       cacheTtlMs?: number;
       timeoutMs?: number;
       maxResponseBytes?: number;
-      /** Tests turn the free Bing feed off to exercise the DuckDuckGo path. */
+      /** Tests turn the free extra providers (Bing, news, Wikipedia, sites) off to exercise DuckDuckGo. */
       disableBing?: boolean;
     } = {},
   ) {}
@@ -86,18 +86,60 @@ export class WebSearchService {
 
   private async searchUncached(query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
     throwIfAborted(signal);
-    // Nigerian fact-checkers and newsrooms run WordPress with a free, key-less search API. Ask them
-    // directly alongside the search engines: it works even when the engines throttle us.
-    const sites = this.options.disableBing ? [] : directSearchSites(query);
-    if (sites.length === 0) return this.searchEngines(query, maxResults, signal);
-    const [direct, engines] = await Promise.all([
-      this.searchWordPressSites(sites, query, maxResults, signal).catch(() => [] as WebSearchHit[]),
+    if (this.options.disableBing) return this.searchEngines(query, maxResults, signal);
+    // Several free sources at once, because each one alone gets throttled, especially from cloud
+    // servers (Bing serves filler and DuckDuckGo blocks data-centre IPs): the search engines,
+    // Google News' RSS feed and Wikipedia (neither blocks servers), and Nigerian fact-checkers'
+    // own WordPress search APIs.
+    const sites = directSearchSites(query);
+    const [direct, engines, news, wiki] = await Promise.all([
+      sites.length ? this.searchWordPressSites(sites, query, maxResults, signal).catch(() => [] as WebSearchHit[]) : Promise.resolve([] as WebSearchHit[]),
       this.searchEngines(query, maxResults, signal).catch((error: unknown) => error),
+      this.searchGoogleNews(query, maxResults, signal).catch(() => [] as WebSearchHit[]),
+      /\bsite:/i.test(query) ? Promise.resolve([] as WebSearchHit[]) : this.searchWikipedia(query, signal).then((hits) => relevantHits(query, hits)).catch(() => [] as WebSearchHit[]),
     ]);
+    throwIfAborted(signal);
     const engineHits = Array.isArray(engines) ? engines : [];
-    if (direct.length === 0 && !Array.isArray(engines)) throw engines;
+    if (engineHits.length === 0) console.warn(`Search engines returned nothing (${engines instanceof Error ? engines.message : "no relevant results"}); using news, Wikipedia and fact-checker results.`);
+    const combined = [...direct.slice(0, 3), ...engineHits.slice(0, 6), ...news.slice(0, 4), ...wiki.slice(0, 2)];
+    if (combined.length === 0 && !Array.isArray(engines)) throw engines;
     const seen = new Set<string>();
-    return [...direct, ...engineHits].filter((hit) => !seen.has(hit.url) && seen.add(hit.url)).slice(0, maxResults);
+    return combined.filter((hit) => !seen.has(hit.url) && seen.add(hit.url)).slice(0, maxResults);
+  }
+
+  /** Google News search feed: free, key-less, current, and served to cloud servers too. */
+  private async searchGoogleNews(query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
+    const site = query.match(/\bsite:(\S+)/i)?.[1];
+    const keywords = searchKeywords(query).slice(0, 6).join(" ");
+    if (!keywords) return [];
+    const url = new URL("https://news.google.com/rss/search");
+    url.searchParams.set("q", site ? `${keywords} site:${site}` : keywords);
+    url.searchParams.set("hl", "en-NG");
+    url.searchParams.set("gl", "NG");
+    url.searchParams.set("ceid", "NG:en");
+    const xml = await this.getText(url, {
+      "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+      accept: "application/rss+xml, application/xml;q=0.9, */*;q=0.5",
+    }, signal);
+    return parseGoogleNewsRss(xml, maxResults);
+  }
+
+  /** Wikipedia's search API: background on organisations, people and programmes. */
+  private async searchWikipedia(query: string, signal?: AbortSignal): Promise<WebSearchHit[]> {
+    const keywords = searchKeywords(query).slice(0, 3).join(" ");
+    if (!keywords) return [];
+    const url = new URL("https://en.wikipedia.org/w/rest.php/v1/search/page");
+    url.searchParams.set("q", keywords);
+    url.searchParams.set("limit", "3");
+    const body = JSON.parse(await this.getText(url, { "user-agent": "IsItReal/1.0 (fact-check assistant)", accept: "application/json" }, signal)) as {
+      pages?: Array<{ key?: string; title?: string; excerpt?: string; description?: string }>;
+    };
+    return (body.pages ?? []).flatMap((page) => page.key && page.title ? [{
+      title: `${page.title} - Wikipedia`,
+      url: `https://en.wikipedia.org/wiki/${encodeURIComponent(page.key)}`,
+      description: `${page.description ? `${page.description}. ` : ""}${decodeXml(page.excerpt ?? "")}`.slice(0, 600),
+      provider: "wikipedia" as const,
+    }] : []);
   }
 
   private async searchWordPressSites(sites: string[], query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
@@ -584,4 +626,25 @@ function searchKeywords(query: string): string[] {
 /** NERSI, OPay, N50000, CBN: words that name something specific. */
 function isAnchorTerm(word: string): boolean {
   return /\d/.test(word) || /^[A-Z]{2,}$/.test(word) || /^[A-Z][a-z]*[A-Z]/.test(word);
+}
+
+/** Parses Google News' RSS search feed; the publisher's name is kept in the title. */
+export function parseGoogleNewsRss(xml: string, maxResults: number): WebSearchHit[] {
+  const hits: WebSearchHit[] = [];
+  for (const item of xml.match(/<item>[\s\S]*?<\/item>/g) ?? []) {
+    const tag = (name: string) => decodeXml(item.match(new RegExp(`<${name}[^>]*>([\\s\\S]*?)<\\/${name}>`))?.[1] ?? "").trim();
+    const link = tag("link");
+    const title = tag("title");
+    if (!/^https?:\/\//.test(link) || !title) continue;
+    const published = tag("pubDate");
+    const date = published ? new Date(published) : null;
+    hits.push({
+      title: title.slice(0, 300),
+      url: link,
+      description: `${date && !Number.isNaN(date.getTime()) ? `Published ${date.toISOString().slice(0, 10)}. ` : ""}${title}`.slice(0, 400),
+      provider: "news",
+    });
+    if (hits.length >= maxResults) break;
+  }
+  return hits;
 }

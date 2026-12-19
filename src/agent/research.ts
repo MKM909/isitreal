@@ -21,7 +21,7 @@ export interface ResearchResult {
 }
 
 const BUDGET = { totalMs: 25_000, searchMs: 8_000, fetchMs: 9_000, maxQueries: 3, maxPages: 3 };
-const LOW_VALUE_HOSTS = /(?:^|\.)(?:youtube\.com|tiktok\.com|facebook\.com|instagram\.com|x\.com|twitter\.com|pinterest\.com|zhihu\.com|quora\.com|spotify\.com)$/i;
+const LOW_VALUE_HOSTS = /(?:^|\.)(?:news\.google\.com|youtube\.com|tiktok\.com|facebook\.com|instagram\.com|x\.com|twitter\.com|pinterest\.com|zhihu\.com|quora\.com|spotify\.com)$/i;
 
 export async function researchQuestion(
   dependencies: ResearchDependencies,
@@ -97,7 +97,7 @@ export async function researchQuestion(
   const allSources = [...pages.map((page) => page.hit), ...hits.filter((hit) => !pages.some((page) => page.hit.url === hit.url)).slice(0, 8)];
   const used = (sourceLine?.[1] ?? "").split(/[^\d]+/).map(Number).filter((n) => n >= 1 && n <= allSources.length);
   const sources = [...new Set(used.length ? used : [1])].slice(0, 3).map((n) => allSources[n - 1]!).filter(Boolean)
-    .map((hit) => ({ title: hit.title.slice(0, 120), url: hit.url }));
+    .map((hit) => ({ title: fixMojibake(hit.title).slice(0, 120), url: hit.url }));
   return { answer: answer || "I couldn't put together a clear answer from what I found.", sources, queries };
 }
 
@@ -111,4 +111,18 @@ async function complete(model: ModelGateway, request: Parameters<ModelGateway["g
 function looksLikeBlockPage(text: string): boolean {
   return text.length < 400
     || /just a moment|checking your browser|enable javascript|access denied|attention required|are you a robot|verify you are human|request blocked|403 forbidden|cf-ray/i.test(text.slice(0, 1_500));
+}
+
+/** Repairs UTF-8 text that a site sent labelled as Latin-1 ("â‚¦50,000" → "₦50,000"). */
+export function fixMojibake(text: string): string {
+  if (!/[ÃÂâ][\u0080-\u00ff€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ¦]/.test(text)) return text;
+  const cp1252: Record<string, number> = { "€": 0x80, "‚": 0x82, "ƒ": 0x83, "„": 0x84, "…": 0x85, "†": 0x86, "‡": 0x87, "ˆ": 0x88, "‰": 0x89, "Š": 0x8a, "‹": 0x8b, "Œ": 0x8c, "Ž": 0x8e, "‘": 0x91, "’": 0x92, "“": 0x93, "”": 0x94, "•": 0x95, "–": 0x96, "—": 0x97, "˜": 0x98, "™": 0x99, "š": 0x9a, "›": 0x9b, "œ": 0x9c, "ž": 0x9e, "Ÿ": 0x9f };
+  const bytes: number[] = [];
+  for (const char of text) {
+    const code = cp1252[char] ?? char.codePointAt(0)!;
+    if (code > 0xff) return text; // not mojibake after all
+    bytes.push(code);
+  }
+  const repaired = new TextDecoder("utf-8", { fatal: false }).decode(Uint8Array.from(bytes));
+  return repaired.includes("\ufffd") ? text : repaired;
 }
