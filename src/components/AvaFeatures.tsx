@@ -62,7 +62,7 @@ function SourcesTile() {
   return (
     <ul className="w-full space-y-2.5">
       {SOURCES.map((source) => (
-        <li key={source.name} className="flex items-center gap-3 rounded-2xl bg-white px-3 py-2.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)] ring-1 ring-black/[0.03]">
+        <li key={source.name} className="flex items-center gap-3 rounded-2xl bg-white px-3 py-2.5">
           <Image src={source.logo} alt="" width={28} height={28} className="h-7 w-7 shrink-0 rounded-full object-cover ring-1 ring-black/5" />
           <span className="flex-1 text-left text-[13px] font-semibold text-neutral-800">{source.name}</span>
           <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 text-white">
