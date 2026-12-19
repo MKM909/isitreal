@@ -16,10 +16,9 @@ export default function HomePage() {
             className="text-[2.35rem] min-[390px]:text-[2.65rem] sm:text-6xl lg:text-7xl text-black leading-[1.06] sm:leading-[1.08] tracking-tight font-normal max-w-4xl"
             style={{ fontFamily: "var(--font-display), Georgia, serif" }}
           >
-            Create Invoices &amp; Receipts.
-            <br />
+            Are you sure{" "}
             <span className="relative inline-block text-[#00965e]">
-              Get paid up
+              it’s real?
               {/* Squiggly underline:
                   - Semicircular arches using cubic bezier C commands
                   - Each arch: control points pulled strongly to create true half-circles
@@ -44,14 +43,13 @@ export default function HomePage() {
                   strokeLinejoin="round"
                 />
               </svg>
-            </span>{" "}
-            fast &amp; free.
+            </span>
+            <br />
+            Check before you share.
           </h1>
 
           <p className="mx-auto mt-4 max-w-[280px] sm:max-w-lg text-xs sm:text-base text-black leading-relaxed font-normal">
-            Create and download professional invoices and receipts.
-            <br className="hidden sm:inline" />{" "}
-            100% free, private, and zero signup required.
+            Check whether messages, screenshots, links, and claims are true. With clear explanation and next steps 😉.
           </p>
 
           {/* CTAs */}
@@ -60,13 +58,13 @@ export default function HomePage() {
               href="/app"
               className="inline-flex items-center justify-center rounded-full bg-black px-5 py-3 sm:px-7 sm:py-3.5 text-xs sm:text-sm font-semibold text-white hover:bg-neutral-800 transition-colors cursor-pointer whitespace-nowrap"
             >
-              Create an Invoice
+              Message Ava
             </Link>
             <Link
               href="/app?type=receipt"
               className="inline-flex items-center justify-center rounded-full border border-black bg-white px-5 py-3 sm:px-7 sm:py-3.5 text-xs sm:text-sm font-semibold text-black hover:bg-neutral-50 transition-colors cursor-pointer whitespace-nowrap"
             >
-              Create Receipt
+              Get Started
             </Link>
           </div>
         </div>

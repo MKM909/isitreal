@@ -11,8 +11,9 @@ import {
   ContentWritingIcon,
   Archive02Icon,
   Settings01Icon,
-  CustomerSupportIcon,
+  Message01Icon,
 } from "@hugeicons/core-free-icons";
+import { siteConfig } from "../lib/site-config";
 
 export const Navigation: React.FC = () => {
   const pathname = usePathname();
@@ -109,22 +110,24 @@ export const Navigation: React.FC = () => {
           </nav>
         </div>
 
-        {/* ── Right: Contact Us ── */}
+        {/* ── Right: Message Ava ── */}
         <div className="flex items-center justify-end gap-3 min-w-0 sm:min-w-[120px]">
           <Link
-            href="/contact"
+            href={siteConfig.whatsappUrl}
+            target="_blank"
+            rel="noopener noreferrer"
             className="flex items-center justify-center text-black hover:text-neutral-700 transition-colors p-2 sm:p-0 sm:rounded-full sm:bg-black sm:text-white sm:hover:bg-neutral-800 sm:hover:text-white sm:px-5 sm:py-2 text-sm font-semibold"
-            aria-label="Contact Us"
-            title="Contact Us"
+            aria-label="Message Ava"
+            title="Message Ava"
           >
             <HugeiconsIcon
-              icon={CustomerSupportIcon}
+              icon={Message01Icon}
               size={22}
               strokeWidth={1.8}
               className="sm:hidden shrink-0 text-black"
             />
             <span className="hidden sm:inline whitespace-nowrap">
-              Contact Us
+              Message Ava
             </span>
           </Link>
         </div>
