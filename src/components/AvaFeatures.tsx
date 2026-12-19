@@ -75,14 +75,7 @@ function SourcesTile() {
 function AlwaysOnTile() {
   return (
     <div className="flex flex-col items-center">
-      <span className="flex items-center gap-1.5 text-[12px] font-semibold text-neutral-700">
-        <span className="relative flex h-2 w-2">
-          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-          <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
-        </span>
-        Online
-      </span>
-      <span className="mt-1.5 text-[38px] leading-none tracking-tight text-neutral-900" style={sans}>3:12<span className="ml-1 text-base font-medium text-neutral-500">AM</span></span>
+      <span className="text-[38px] leading-none tracking-tight text-neutral-900" style={sans}>3:12<span className="ml-1 text-base font-medium text-neutral-500">AM</span></span>
       <span className="mt-3 flex items-center gap-1 rounded-full bg-neutral-100 px-3 py-1 text-[11px] font-medium text-neutral-700">
         <Check size={11} strokeWidth={3} aria-hidden />
         Ava replied
