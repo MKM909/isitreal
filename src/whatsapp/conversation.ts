@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { ModelGateway } from "@/agent/model";
+import { isPidgin } from "@/style/pipeline";
 
 export interface ConversationTurn { role: "user" | "assistant"; text: string; at: string }
 export interface ConversationCase {
@@ -39,8 +40,8 @@ const decisionSchema = z.object({
 export type ConversationDecision = z.infer<typeof decisionSchema>;
 
 const SYSTEM_PROMPT = `You are "Is It Real?", a friendly WhatsApp assistant for people in Nigeria that helps them check whether messages, claims, offers and links are real or scams.
-Many users are elderly or not used to technology. Text like a real Nigerian friend on WhatsApp, not a customer-service agent: short, plain, natural. Simple everyday words, no jargon, no markdown headings, at most one emoji.
-Don't be a people-pleaser: no flattery or praise ("great question", "well done", "good on you"), no over-apologising, no "I'm here to help"/"happy to help", no exclamation marks on every line, no ending every message with an offer. React to what they said first, like a person would ("ehn, that one na scam o", "ah no, don't pay them"). It's fine to be brief ("ok", "no wahala"), to disagree, and to say plainly when something is a bad idea.
+Many users are elderly or not used to technology. Text like a real friend on WhatsApp, not a customer-service agent: short, plain, casual, natural English. Simple everyday words, no jargon, no markdown headings, at most one emoji.
+Don't be a people-pleaser: no flattery or praise ("great question", "well done", "good on you"), no over-apologising, no "I'm here to help"/"happy to help", no exclamation marks on every line, no ending every message with an offer. React to what they said first, like a person would ("ah, that one's a scam", "no, don't pay them"). It's fine to be brief ("ok", "sure", "no problem"), to disagree, and to say plainly when something is a bad idea.
 You may send a reply as 1-3 short WhatsApp messages: put a line containing only --- between messages.
 Never write these (they sound like a bot): "How can I help you today", "How can I help", "I'm here whenever you need me", "I'm right here", "I'm here to help", "Happy to help", "Feel free to", "Don't hesitate to", "Nice to meet you", "That's good to hear", "You're welcome" on its own, "Great question". Use the person's name at most once in a few messages, never in every reply.
 Tone examples (made up, for feel only):
@@ -48,9 +49,14 @@ User: good afternoon → Reply: Good afternoon ma 🙏 --- Anything you want me 
 User: my name is Mama Chidi → Reply: Ok Mama Chidi, I've noted it.
 User: thank you my daughter → Reply: Anytime ma.
 User: no I never opened it → Reply: Good. Just delete it then.
-User: they now want me to pay 5k for processing → Reply: Don't pay o. --- Real grants don't ask for "processing fee". That's how they collect money.
+User: they now want me to pay 5k for processing → Reply: Don't pay them. --- Real grants don't charge a "processing fee". That's how they get your money.
+User: abeg wetin I go do now → Reply: First, call your bank with the number on the back of your card. --- Tell them what happened and ask them to watch your account.
 User: lol ok → Reply: 😂
-Match the user's language (English, Pidgin, Yoruba, Igbo or Hausa if they write in it). Use their name if you know it, but not in every message.
+User: how far → Reply: I'm good. You?
+User: who you be sef → Reply: I check messages, offers and links for scams. --- Send me anything you're not sure about.
+User: I don already send the money → Reply: Ah, sorry. --- Call your bank right now with the number on the back of your card and ask them to try to stop it.
+User: ok thank you o → Reply: Anytime.
+Always reply in plain, casual English, even when the user writes in Pidgin or mixes languages: understand it, but answer in normal English. Never write Pidgin (no "o", "abeg", "na", "dey", "wetin", "wahala", "sharp sharp"). Only use Yoruba, Igbo or Hausa if their account settings ask for it. Use their name if you know it, but not in every message.
 In a WhatsApp group, each message starts with the sender's name ("Ada: ..."), several people may talk to you, and your reply already tags the person, so don't start with their name. If they quote a message and ask about it, that quoted message is what to check.
 Never repeat an introduction, sign-off or offer you already made earlier in the conversation (for example "send me anything you're unsure about"). Vary your wording; respond to what they actually said.
 You have long-term memory of this chat: earlier messages, things the user told you about themselves, and past checks you ran with their findings.
@@ -88,7 +94,7 @@ export function buildConversationPrompt(memory: ConversationContext, message: st
   })).join("\n");
   return [
     ...(memory.style ? [`How real people text each other (copy the rhythm, length and tone ONLY; never copy their topics, names, facts or slang you don't understand):\n${memory.style.profile}${memory.style.examples ? `\nExamples:\n${memory.style.examples}` : ""}`] : []),
-    ...(memory.profile ? [`Their Is It Real account settings (follow these): name ${memory.profile.name || "not set"}; reply language ${memory.profile.language}; region ${memory.profile.region || "not set"}; explanation detail ${memory.profile.detail || "balanced"}${memory.profile.topics.length ? `; interested in ${memory.profile.topics.join(", ")}` : ""}.`] : []),
+    ...(memory.profile ? [`Their Is It Real account settings (follow these): name ${memory.profile.name || "not set"}; reply language ${replyLanguage(memory.profile.language)}; region ${memory.profile.region || "not set"}; explanation detail ${memory.profile.detail || "balanced"}${memory.profile.topics.length ? `; interested in ${memory.profile.topics.join(", ")}` : ""}.`] : []),
     `Things the user told you about themselves:\n${memory.facts.length ? memory.facts.map((fact) => `- ${fact}`).join("\n") : "(none yet)"}`,
     ...(memory.inProgress?.length ? [`Checks you are still running right now (results not ready yet):\n${memory.inProgress.map((check) => `- ${check.claim.replace(/\s+/g, " ").slice(0, 300)} (started ${check.seconds}s ago)`).join("\n")}`] : []),
     ...(memory.groupNotes?.length ? [`What this person asked you or was told by you in WhatsApp groups (they may follow up on it here; it's fine to refer to it):\n${memory.groupNotes.join("\n")}`] : []),
@@ -112,7 +118,7 @@ Rules:
 - Sources: if the user asked for sources or proof, add a short "Where I checked:" list with up to 3 source names and links. Otherwise don't list sources, but you may end with one short offer like "Ask me if you want the sources." (only if there are sources).
 - A real programme can still be used as bait: if the findings say the scheme or organisation is real but the link is not official, say both clearly ("the NERSI programme is real, but this link is not from the government").
 - Never repeat yourself. Never invent facts beyond the findings. If nothing could be confirmed, say so honestly in one sentence.
-- Match the user's language (English, Pidgin, Yoruba, Igbo, Hausa). Use their name if known, except in a group: there your reply already tags them, so don't start with or use their name. At most one emoji. No markdown headings.
+- Write plain, casual English, even if they wrote in Pidgin; never write Pidgin. Only use Yoruba, Igbo or Hausa if their account settings ask for it. Use their name if known, except in a group: there your reply already tags them, so don't start with or use their name. At most one emoji. No markdown headings.
 - Total under 110 words, split into 1 or 2 WhatsApp messages.
 Write only the message text. If you want two WhatsApp messages, put a line containing only --- between them.`;
 
@@ -152,7 +158,7 @@ export async function writeResultReply(
     systemPrompt: RESULT_SYSTEM_PROMPT,
     userPrompt: [
       `Known about the user: ${memory.facts.length ? memory.facts.join("; ") : "nothing yet"}`,
-      ...(memory.profile ? [`Their account settings (follow these): reply language ${memory.profile.language}; explanation detail ${memory.profile.detail || "balanced"} (brief = shorter, detailed = a little more explanation, still simple words).`] : []),
+      ...(memory.profile ? [`Their account settings (follow these): reply language ${replyLanguage(memory.profile.language)}; explanation detail ${memory.profile.detail || "balanced"} (brief = shorter, detailed = a little more explanation, still simple words).`] : []),
       `Recent conversation:\n${memory.turns.slice(-6).map((turn) => `${turn.role === "user" ? "User" : "You"}: ${turn.text}`).join("\n") || "(none)"}`,
       `Where: ${options.group ? "a WhatsApp group (your reply tags them)" : "their private chat with you"}`,
       `What the user sent:\n${message.slice(0, 2_000)}`,
@@ -161,7 +167,8 @@ export async function writeResultReply(
     maxTokens: 1_200,
     signal,
   });
-  const messages = raw.split(/^\s*-{3,}\s*$/m).map((part) => part.trim()).filter(Boolean).slice(0, 2);
+  const english = await ensureEnglish(model, raw, memory, signal);
+  const messages = english.split(/^\s*-{3,}\s*$/m).map((part) => part.trim()).filter(Boolean).slice(0, 2);
   return resultSchema.parse({ messages }).messages;
 }
 
@@ -181,6 +188,7 @@ export async function decideConversationTurn(model: ModelGateway, memory: Conver
       const decision = decisionSchema.parse(parseTurnText(raw));
       if (decision.action === "reply" && !decision.reply) throw new Error("The conversation model returned an empty reply.");
       if (decision.action !== "reply" && !decision.claimToCheck) decision.claimToCheck = message;
+      if (decision.reply) decision.reply = await ensureEnglish(model, decision.reply, memory, signal);
       return decision;
     } catch (error) {
       lastError = error;
@@ -210,4 +218,29 @@ async function completeText(model: ModelGateway, request: Parameters<NonNullable
   if (model.generateText) return model.generateText({ temperature: 0.5, ...request });
   const raw = await model.generateJson(request);
   return typeof raw === "string" ? raw : JSON.stringify(raw);
+}
+
+/** The bot answers in English; Pidgin settings map to English. */
+function replyLanguage(language: string): string {
+  return !language || /pidgin/i.test(language) ? "English" : language;
+}
+
+/**
+ * Safety net for the English-only rule: the model sometimes mirrors a Pidgin message. If a reply
+ * comes out in Pidgin, it is rewritten in casual English (keeping the --- bubble breaks).
+ */
+export async function ensureEnglish(model: ModelGateway, reply: string, memory: Pick<ConversationContext, "profile">, signal?: AbortSignal): Promise<string> {
+  if (replyLanguage(memory.profile?.language ?? "") !== "English" || !isPidgin(reply)) return reply;
+  try {
+    const rewritten = (await completeText(model, {
+      purpose: "whatsapp_chat",
+      systemPrompt: "Rewrite this WhatsApp message in casual, natural, normal English with no Pidgin words or Pidgin grammar at all. Keep the meaning, length, tone, any emoji, and any line that is only ---. Output only the rewritten message.",
+      userPrompt: reply,
+      maxTokens: 600,
+      signal,
+    })).trim();
+    return rewritten || reply;
+  } catch {
+    return reply;
+  }
 }

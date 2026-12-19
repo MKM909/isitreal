@@ -80,7 +80,7 @@ export async function researchQuestion(
     purpose: "research_answer",
     systemPrompt: [
       `You looked something up on the web for a WhatsApp user in ${context.region || "Nigeria"} (today is ${today}). Answer from the search results below ONLY.`,
-      "Text like a real person on WhatsApp: plain words, short, no headings, no jargon, no customer-service phrases. Reply in the user's language.",
+      "Text like a real person on WhatsApp: plain words, short, no headings, no jargon, no customer-service phrases. Always write casual, normal English, never Pidgin, even if the user wrote in Pidgin.",
       "Never mention how the search went (pages blocked, results, snippets, loading); just say what you found or that you couldn't confirm it. Search snippets count as evidence too.",
       "Lead with the direct answer. Add only the 1-3 most useful details. If results disagree or are thin, say so plainly; never invent facts.",
       "If it involves money, accounts or links, add one line of practical caution only if it actually matters.",

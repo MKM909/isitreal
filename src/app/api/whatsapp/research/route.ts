@@ -9,6 +9,7 @@ import { HttpBodyError, readJsonLimited } from "@/lib/http-body";
 import { isValidServiceBearer, serviceApiError } from "@/lib/service-bearer";
 import { WhatsAppChatMemory } from "@/memory/whatsapp-memory";
 import { styleGuidanceFor } from "@/style/style-store";
+import { ensureEnglish } from "@/whatsapp/conversation";
 
 const requestSchema = z.object({
   chatId: z.string().trim().min(3).max(200),
@@ -43,8 +44,9 @@ export async function POST(request: Request): Promise<Response> {
       memory.loadContext(parsed.data.question),
       styleGuidanceFor(parsed.data.message).catch(() => undefined),
     ]);
+    const model = new DeepSeekClient({ timeoutMs: 30_000 });
     const result = await researchQuestion(
-      { model: new DeepSeekClient({ timeoutMs: 30_000 }), search: sharedWebSearch, fetcher: new SafeWebFetcher({ timeoutMs: 9_000 }) },
+      { model, search: sharedWebSearch, fetcher: new SafeWebFetcher({ timeoutMs: 9_000 }) },
       parsed.data.question,
       {
         region: memory.account?.region || "Nigeria",
@@ -54,6 +56,7 @@ export async function POST(request: Request): Promise<Response> {
       },
       request.signal,
     );
+    result.answer = await ensureEnglish(model, result.answer, { profile: context.profile }, request.signal);
     const messages = result.answer.split(/^\s*-{3,}\s*$/m).map((part) => part.trim()).filter(Boolean).slice(0, 2);
     if (result.sources.length) {
       messages.push(`Where I looked:\n${result.sources.slice(0, 2).map((source) => `• ${source.title}\n${source.url}`).join("\n")}`);

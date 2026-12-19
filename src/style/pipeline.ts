@@ -77,7 +77,8 @@ export function scrubText(text: string, names: string[]): string | null {
   let clean = trimmed.replace(/<this message was edited>/gi, "").replace(URL, "").replace(EMAIL, "").replace(PHONE, "").replace(LONG_NUMBER, "").replace(MENTION, "");
   for (const name of names) {
     for (const part of name.split(/\s+/).filter((piece) => piece.length >= 3)) {
-      clean = clean.replace(new RegExp(`\\b${escapeRegExp(part)}\\b`, "gi"), "");
+      // The name and its short forms ("Tim", "Timo" for "Timothy").
+      clean = clean.replace(new RegExp(`\\b${escapeRegExp(part.slice(0, 3))}${escapeRegExp(part.slice(3)).split("").map((char) => `(?:${char}`).join("")}${")?".repeat(Math.max(0, part.length - 3))}\\b`, "gi"), "");
     }
   }
   clean = clean.replace(/\s+/g, " ").replace(/\s+([,.!?])/g, "$1").trim();
@@ -147,11 +148,17 @@ export function classifyIntent(text: string): StyleIntent {
 export function buildExamples(messages: ChatMessage[]): StyleExample[] {
   const examples: StyleExample[] = [];
   const seen = new Set<string>();
+  // Words people also write in lowercase are ordinary words; capitalised-only words are likely names.
+  const lowercaseWords = new Set(messages.flatMap((message) => message.text.match(/\b\p{Ll}[\p{Ll}']+\b/gu) ?? []));
   for (const session of buildTurns(messages)) {
     for (let index = 1; index < session.length; index += 1) {
       const turn = session[index]!;
       const previous = session[index - 1]!;
       if (previous.speaker === turn.speaker) continue;
+      // The bot replies in casual English, so it only learns from English replies.
+      if (isPidgin(turn.bubbles.join(" "))) continue;
+      // Replies that name other people (not the two chatting) are skipped, to keep third parties out.
+      if (mentionsSomeone(turn.bubbles, lowercaseWords)) continue;
       const features = featurize(turn.bubbles);
       // Quality: a real reply, short enough to be chat, not a wall of text or a lone emoji spam.
       if (features.words < 1 || features.words > 40 || turn.bubbles.some((bubble) => bubble.length > 220)) continue;
@@ -209,4 +216,34 @@ function round(value: number): number {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Words only Pidgin (or local slang) uses; any one in a reply marks it as Pidgin.
+const PIDGIN_STRONG = /\b(?:abeg|wetin|dey|una|wahala|oya|sef|jare|abi|shey|comot|wey|pikin|sabi|yawa|nawa|nko|joor?|jaree?|ehen|mehn|haba|gbam|kuku|o{2,}|sha)\b/i;
+
+/** True when a message is (partly) in Pidgin: any strong marker, or two weaker ones used the Pidgin way. */
+export function isPidgin(text: string): boolean {
+  if (PIDGIN_STRONG.test(text)) return true;
+  // Emphatic "o"/"ohh" after a word ("better read ohh", "wait o") is Pidgin; "Ohh okay" at the start is English.
+  if (/\S\s+o+h*\b/i.test(text.replace(/(^|\n|\/ )\s*o+h+\b/gi, "$1")) || /\b(?:wan|chop|dem|jor|fit (?:do|go|come)|don (?:finish|reach|tire)|o boy|omo)\b/i.test(text)) return true;
+  if (/\bse+f+\b|(?<![/\w])na(?![/\w])|\bmad o+h*\b|\bo+h+[.!?]*$|^guy\b|\bomo\b|\bwahala\b/im.test(text)) return true;
+  // Weaker markers are also English words, so look for Pidgin grammar: "na him", "I don go", "e no", "make we", "no be", trailing " o".
+  return /\b(?:na (?:him|so|me|you|una|dem|wetin|why|true)|(?:i|we|he|she|they|you|e) don (?:go|come|do|see|finish|tire|reach|call|enter|put|send)|\be (?:no|go|don|dey|be)\b|make (?:we|i|una|you) |no be|i no (?:know|go|fit|sabi|wan)|i wan|you go|how far)\b|[a-z] o[.!?]*$|\bo[.!?]*$/i.test(text.trim());
+}
+
+// Capitalised words that are not names: pronouns, days, months, places and common tech/brand words.
+const NOT_NAMES = new Set("I I'm I'll I've I'd OK Ok Okay God Lord Jesus Monday Tuesday Wednesday Thursday Friday Saturday Sunday January February March April May June July August September October November December Nigeria Nigerian Lagos Abuja Ibadan Africa English Google Gmail YouTube WhatsApp Instagram Facebook Twitter TikTok Telegram Apple iPhone Android Windows Linux Mac Microsoft GitHub Notion Obsidian Python JavaScript TypeScript React Next Node Vercel Render Supabase AI API Chrome Excel Word Christmas Easter Sallah Mr Mrs Ms Dr Sir Ma Bro Sis Mum Mom Dad Guy Guys Btw Lol Yes No Yeah Yup Nah Why What When Where Who How Which Then But And So Or If Because Also Even Just Like Well Sorry Thanks Please Wait Bro".split(" "));
+
+/**
+ * True when a reply seems to mention a person by name: a capitalised word that isn't a known
+ * non-name and, when the chat's vocabulary is given, never appears in lowercase in the chat.
+ * Without the vocabulary, a bubble's first word is given the benefit of the doubt.
+ */
+export function mentionsSomeone(bubbles: string[], lowercaseWords?: Set<string>): boolean {
+  return bubbles.some((bubble) => bubble.split(/\s+/).some((word, index) => {
+    const clean = word.replace(/^[^\p{L}]+|[^\p{L}']+$/gu, "");
+    if (!/^\p{Lu}\p{Ll}{2,}$/u.test(clean) || NOT_NAMES.has(clean)) return false;
+    if (lowercaseWords) return !lowercaseWords.has(clean.toLowerCase());
+    return index > 0;
+  }));
 }
