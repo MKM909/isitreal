@@ -9,7 +9,7 @@ import pino from "pino";
 import type { InvestigationResponse } from "@/agent/contracts";
 import { collectHttpUrls, formatInvestigationReply, parseWhatsAppMessageContent } from "./message-utils";
 import { waitForConnectionClose } from "./connection-lifecycle";
-import { createProgressMessageSelector, INITIAL_INVESTIGATION_ACKNOWLEDGEMENT } from "./progress-messages";
+import { createProgressMessageSelector, INITIAL_INVESTIGATION_ACKNOWLEDGEMENT, instantGreetingReply } from "./progress-messages";
 import { createWhatsAppQrPage, createWhatsAppQrStatusPage } from "./qr-html";
 import qrcodeTerminal from "qrcode-terminal";
 import {
@@ -17,7 +17,8 @@ import {
   fileGroupPersistence, IntervalScanQueue, isAdminParticipant, isGroupJid, LinkVerdictCache, MonitoredGroupStore, parseGroupCommand,
 } from "./group-monitor";
 import { FORGET_COMMAND } from "./conversation";
-import { createSessionStoreClient, SessionKeyValueStore, useSupabaseAuthState } from "./supabase-auth-state";
+import { createSessionStoreClient, SessionKeyValueStore, SessionLease, useSupabaseAuthState } from "./supabase-auth-state";
+import { randomUUID } from "node:crypto";
 import { selectWhatsAppWebVersion } from "./wa-version";
 
 const MAX_QUEUED_MESSAGES = 20;
@@ -226,6 +227,13 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             await sendText(socket, jid, "Done. I've deleted everything I remembered about this chat.");
             return;
           }
+          const greeting = instantGreetingReply(text);
+          if (greeting) {
+            await sendText(socket, jid, greeting);
+            void callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, text, recordReply: greeting }).catch(() => undefined);
+            console.info("Sent an instant WhatsApp greeting.");
+            return;
+          }
           // Long-term memory lives in the Supabase graph store, behind the app's own API.
           let claimToCheck: string;
           const turn = await callServiceApi<{ action: "reply" | "investigate"; reply: string; claimToCheck: string }>(
@@ -255,7 +263,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           const result = await runInvestigation(apiUrl, apiToken, claimToCheck, (event) => {
             const update = nextProgressMessage(event.stage);
             if (!update) return;
-            void sendText(socket, jid, update).catch(() => undefined);
+            void sendText(socket, jid, update).then(showTyping, () => undefined);
           });
           await sendTail;
           const replies = formatInvestigationReply(result);
@@ -277,6 +285,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         } finally {
           clearInterval(typingTimer);
           void socket.sendPresenceUpdate("paused", jid).catch(() => undefined);
+          void socket.sendPresenceUpdate("available").catch(() => undefined);
           console.info(`Answered a WhatsApp DM in ${Math.round((Date.now() - startedAt) / 1_000)}s.`);
         }
       })
@@ -303,6 +312,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
 
   scanQueue.start();
   console.log(`Scanning new WhatsApp messages every ${Math.round(scanIntervalMs / 1_000)} seconds.`);
+  let presenceTimer: NodeJS.Timeout | undefined;
+  const lease = sessionStore ? new SessionLease(sessionStore, `${process.env.RENDER_INSTANCE_ID || "local"}-${randomUUID()}`) : undefined;
+  if (lease) {
+    const acquired = await lease.acquire(() => stopping, (line) => console.log(line));
+    if (acquired) console.log("This instance now owns the WhatsApp session.");
+  }
   let reconnectDelay = 1_000;
   while (!stopping) {
     const { state, saveCreds } = sessionStore ? await useSupabaseAuthState(sessionStore) : await useMultiFileAuthState(authDirectory);
@@ -317,7 +332,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       auth: state,
       version,
       logger: pino({ level: "silent" }),
-      markOnlineOnConnect: false,
+      markOnlineOnConnect: true,
       syncFullHistory: false,
       getMessage: async () => undefined,
     });
@@ -339,6 +354,10 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       if (update.connection === "open") {
         reconnectDelay = 1_000;
         reportStatus({ state: "connected", connectedSince: new Date().toISOString() });
+        // Stay "online" so the account shows as active instead of a stale "last seen".
+        void socket.sendPresenceUpdate("available").catch(() => undefined);
+        clearInterval(presenceTimer);
+        presenceTimer = setInterval(() => { void socket.sendPresenceUpdate("available").catch(() => undefined); }, 4 * 60_000);
         updateQrPage(createWhatsAppQrStatusPage("WhatsApp is connected. The pairing QR has been removed."));
         console.log("WhatsApp connected. Direct messages are enabled; groups are checked after an admin sends \"!isitreal on\".");
       }
@@ -366,13 +385,16 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     if (stopping) break;
     socket.end(undefined);
     activeSocket = undefined;
+    clearInterval(presenceTimer);
     reportStatus({ state: "reconnecting", connectedSince: null });
     console.warn(`WhatsApp disconnected; reconnecting in ${Math.ceil(reconnectDelay / 1_000)} second(s).`);
     await delay(reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 2, 30_000);
   }
 
+  clearInterval(presenceTimer);
   activeSocket?.end(undefined);
+  await lease?.release();
   await Promise.allSettled([...chatTails.values()]);
   await sendTail.catch(() => undefined);
   process.removeListener("SIGINT", stop);

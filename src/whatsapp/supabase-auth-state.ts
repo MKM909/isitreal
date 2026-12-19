@@ -88,3 +88,47 @@ export async function useSupabaseAuthState(store: SessionKeyValueStore): Promise
     saveCreds: () => store.writeMany([["creds", creds]]),
   };
 }
+
+interface Lease { owner: string; expiresAt: number }
+
+/**
+ * Single-owner lock for the WhatsApp session. Render starts a new instance before stopping the old
+ * one; without this both would connect with the same keys, fighting over messages and receipts.
+ */
+export class SessionLease {
+  private heartbeat: NodeJS.Timeout | undefined;
+  constructor(private readonly store: SessionKeyValueStore, private readonly owner: string, private readonly ttlMs = 45_000) {}
+
+  /** Waits until no other live instance holds the session, then takes it. */
+  async acquire(isStopping: () => boolean, log: (message: string) => void): Promise<boolean> {
+    let waitingLogged = false;
+    while (!isStopping()) {
+      const current = await this.store.read("owner-lease").catch(() => null) as Lease | null;
+      if (!current || current.owner === this.owner || current.expiresAt < Date.now()) {
+        await this.write();
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 1_500));
+        const confirmed = await this.store.read("owner-lease").catch(() => null) as Lease | null;
+        if (confirmed?.owner === this.owner) {
+          this.heartbeat = setInterval(() => { void this.write().catch(() => undefined); }, Math.floor(this.ttlMs / 3));
+          this.heartbeat.unref();
+          return true;
+        }
+      } else if (!waitingLogged) {
+        log("Another instance still holds the WhatsApp session; waiting for it to hand over.");
+        waitingLogged = true;
+      }
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 3_000));
+    }
+    return false;
+  }
+
+  async release(): Promise<void> {
+    clearInterval(this.heartbeat);
+    const current = await this.store.read("owner-lease").catch(() => null) as Lease | null;
+    if (current?.owner === this.owner) await this.store.writeMany([["owner-lease", null]]).catch(() => undefined);
+  }
+
+  private write(): Promise<void> {
+    return this.store.writeMany([["owner-lease", { owner: this.owner, expiresAt: Date.now() + this.ttlMs } satisfies Lease]]);
+  }
+}

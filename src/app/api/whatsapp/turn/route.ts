@@ -9,6 +9,8 @@ import { decideConversationTurn } from "@/whatsapp/conversation";
 const requestSchema = z.object({
   chatId: z.string().trim().min(3).max(200),
   text: z.string().trim().min(1).max(8_000),
+  /** A reply the bot already sent without the model (instant greeting): just record both turns. */
+  recordReply: z.string().trim().min(1).max(4_000).optional(),
 }).strict();
 
 export const runtime = "nodejs";
@@ -32,6 +34,10 @@ export async function POST(request: Request): Promise<Response> {
   catch { return serviceApiError("MEMORY_UNAVAILABLE", "WhatsApp chat memory is not available.", 503); }
 
   try {
+    if (parsed.data.recordReply) {
+      await memory.addTurns([{ role: "user", text }, { role: "assistant", text: parsed.data.recordReply }]);
+      return Response.json({ recorded: true }, { headers: { "cache-control": "no-store" } });
+    }
     const context = await memory.loadContext(text);
     const decision = await decideConversationTurn(new DeepSeekClient({ timeoutMs: 35_000 }), context, text, request.signal);
     await Promise.all([
