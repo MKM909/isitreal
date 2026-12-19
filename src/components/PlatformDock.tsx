@@ -9,7 +9,7 @@ const sans = { fontFamily: "var(--font-inter), sans-serif" };
 
 /* ── App icons (drawn, so they stay sharp at any magnification) ── */
 
-function WhatsAppIcon() {
+export function WhatsAppIcon() {
   return (
     <svg viewBox="0 0 64 64" className="h-full w-full" aria-hidden>
       <defs>
@@ -25,7 +25,7 @@ function WhatsAppIcon() {
   );
 }
 
-function TelegramIcon() {
+export function TelegramIcon() {
   return (
     <svg viewBox="0 0 64 64" className="h-full w-full" aria-hidden>
       <defs>
@@ -40,7 +40,7 @@ function TelegramIcon() {
   );
 }
 
-function InstagramIcon() {
+export function InstagramIcon() {
   return (
     <svg viewBox="0 0 64 64" className="h-full w-full" aria-hidden>
       <defs>
@@ -60,7 +60,7 @@ function InstagramIcon() {
   );
 }
 
-function XIcon() {
+export function XIcon() {
   return (
     <svg viewBox="0 0 64 64" className="h-full w-full" aria-hidden>
       <rect width="64" height="64" rx="14" fill="#0f0f0f" />

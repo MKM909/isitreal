@@ -5,6 +5,7 @@ import { siteConfig } from "../lib/site-config";
 import HeroPhoneMockup from "../components/HeroPhoneMockup";
 import { AvaFeatures } from "../components/AvaFeatures";
 import { PlatformDock } from "../components/PlatformDock";
+import { Testimonials } from "../components/Testimonials";
 import { Faq } from "../components/Faq";
 
 function ConversationAvatar({ kind, className = "" }: { kind: "person" | "ava"; className?: string }) {
@@ -194,6 +195,9 @@ export default function HomePage() {
 
       {/* ── Where Ava works ── */}
       <PlatformDock />
+
+      {/* ── Stories ── */}
+      <Testimonials />
 
       {/* ── FAQ ── */}
       <Faq />

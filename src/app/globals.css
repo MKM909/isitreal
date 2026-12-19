@@ -286,3 +286,8 @@ html {
     @apply font-sans;
   }
 }
+
+@keyframes cloud-drift {
+  from { transform: translateX(0); }
+  to { transform: translateX(24px); }
+}
