@@ -1,91 +1,44 @@
 import Image from "next/image";
 
+const CLOUDINARY = "https://res.cloudinary.com/drstfd8gs/image/upload/f_webp,q_auto,w_480";
+
+/** Real screenshots of Ava on WhatsApp, stored compressed on Cloudinary. */
+const SCREENS = {
+  message: { src: `${CLOUDINARY}/isitreal/hero/ava-chat-forward.webp`, alt: "Ava on WhatsApp checking a forwarded ₦50,000 OPay relief fund link" },
+  result: { src: `${CLOUDINARY}/isitreal/hero/ava-chat-is-it-true.webp`, alt: "Ava replying that the ₦50,000 NERSI offer is not confirmed and the link has warning signs" },
+} as const;
+
 type PhoneMockupProps = {
   className: string;
-  screen: "message" | "result";
+  screen: keyof typeof SCREENS;
 };
 
 function PhoneMockup({ className, screen }: PhoneMockupProps) {
+  const shot = SCREENS[screen];
   return (
     <div
       className={`absolute h-[300px] w-[150px] min-[390px]:h-[360px] min-[390px]:w-[180px] sm:h-[420px] sm:w-[210px] lg:h-[460px] lg:w-[230px] ${className}`}
     >
       <div className={screen === "message" ? "hero-phone-enter-left h-full w-full" : "hero-phone-enter-right h-full w-full"}>
         <div className="h-full w-full">
-          <div className="absolute -left-[3px] top-[72px] h-[20px] w-[3px] rounded-l-sm bg-[#3a3a3c] sm:top-[92px]" />
-          <div className="absolute -left-[3px] top-[105px] h-[34px] w-[3px] rounded-l-sm bg-[#3a3a3c] sm:top-[126px]" />
-          <div className="absolute -right-[3px] top-[98px] h-[48px] w-[3px] rounded-r-sm bg-[#3a3a3c] sm:top-[120px]" />
+          {/* Android side keys: volume rocker and power, both on the right */}
+          <div className="absolute -right-[3px] top-[64px] h-[46px] w-[3px] rounded-r-sm bg-[#3a3a3c] sm:top-[84px] sm:h-[56px]" />
+          <div className="absolute -right-[3px] top-[122px] h-[26px] w-[3px] rounded-r-sm bg-[#3a3a3c] sm:top-[156px] sm:h-[32px]" />
 
-          <div className="relative h-full w-full rounded-[2.5rem] bg-[#18181b] p-[6px] shadow-[0_24px_50px_rgba(0,0,0,0.22)] sm:p-[7px] lg:rounded-[2.75rem] lg:p-2">
-            <div className="absolute top-[3px] left-1/2 z-30 h-[3px] w-10 -translate-x-1/2 rounded-full bg-[#2c2c2e]" />
-            <div className="relative h-full w-full overflow-hidden rounded-[2.1rem] border border-black/5 bg-[#fbfbfa] font-sans text-[#252525] lg:rounded-[2.3rem]">
-              <div className="absolute top-[10px] left-3 right-3 z-20 flex items-center justify-between text-[6px] font-semibold sm:top-3 sm:left-4 sm:right-4 sm:text-[8px]">
-                <span>9:41</span>
-                <span className="flex items-center gap-[2px]">
-                  <span className="h-[5px] w-[8px] rounded-[2px] bg-[#252525] sm:h-[6px] sm:w-[10px]" />
-                  <span className="h-[5px] w-[8px] rounded-[2px] border border-[#252525] sm:h-[6px] sm:w-[10px]" />
-                </span>
-              </div>
-              <div className="absolute top-2 left-1/2 z-30 h-[21px] w-[72px] -translate-x-1/2 rounded-full bg-[#000000] sm:h-6 sm:w-[88px] lg:h-[26px] lg:w-[104px]" />
-
-              {screen === "message" ? (
-                <div className="px-3 pt-9 sm:px-4 sm:pt-11">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 sm:gap-2">
-                    <span className="grid h-5 w-5 place-items-center rounded-full bg-[#0c7d53] text-[8px] font-bold text-white sm:h-7 sm:w-7 sm:text-[10px]">A</span>
-                    <div>
-                      <p className="text-[8px] font-semibold sm:text-[10px]">Ava</p>
-                      <p className="text-[6px] text-neutral-500 sm:text-[8px]">Your fact-checking assistant</p>
-                    </div>
-                  </div>
-                  <span className="rounded-full bg-[#f0efef] px-1.5 py-1 text-[6px] text-neutral-600 sm:px-2 sm:text-[8px]">New check</span>
-                </div>
-
-                <p className="mt-4 text-[9px] font-semibold sm:mt-6 sm:text-[12px]">What should I check?</p>
-                <div className="mt-2 rounded-xl border border-black/5 bg-white p-2 shadow-[0_4px_14px_rgba(0,0,0,0.04)] sm:mt-3 sm:rounded-2xl sm:p-3">
-                  <p className="text-[6px] font-medium uppercase tracking-[0.1em] text-neutral-400 sm:text-[8px]">Forwarded message</p>
-                  <p className="mt-1 text-[8px] leading-[1.35] text-neutral-700 sm:text-[10px]">
-                    You have been selected for a cash reward. Claim it now at this link.
-                  </p>
-                  <span className="mt-2 inline-flex max-w-full truncate rounded-md bg-[#f4f5f2] px-1.5 py-1 text-[6px] text-[#0c7d53] sm:text-[8px]">claim-reward.example</span>
-                </div>
-
-                <div className="mt-3 flex items-center gap-1 text-[6px] text-neutral-500 sm:mt-4 sm:text-[8px]">
-                  <span className="rounded-full bg-[#e9f3ed] px-1.5 py-1 text-[#0c7d53]">Message</span>
-                  <span className="rounded-full bg-[#f0efef] px-1.5 py-1">Screenshot</span>
-                </div>
-                <div className="mt-3 rounded-full bg-[#222] py-2 text-center text-[7px] font-semibold text-white sm:mt-5 sm:py-2.5 sm:text-[9px]">Check with Ava</div>
-                <p className="mt-2 text-center text-[5px] text-neutral-400 sm:text-[7px]">Private by design</p>
-                </div>
-              ) : (
-                <div className="px-3 pt-9 sm:px-4 sm:pt-11">
-                <div className="flex items-center justify-between">
-                  <span className="text-[8px] font-semibold sm:text-[10px]">Investigation</span>
-                  <span className="rounded-full bg-[#f0efef] px-1.5 py-1 text-[6px] text-neutral-600 sm:px-2 sm:text-[8px]">Example check</span>
-                </div>
-
-                <div className="mt-3 rounded-xl border border-[#eadbc2] bg-[#fff8ed] p-2 sm:mt-5 sm:rounded-2xl sm:p-3">
-                  <p className="text-[6px] font-semibold uppercase tracking-[0.08em] text-[#8a6331] sm:text-[8px]">Needs caution</p>
-                  <p className="mt-1 text-[10px] font-semibold leading-tight sm:text-[14px]">This reward link looks suspicious</p>
-                  <p className="mt-1 text-[6px] leading-snug text-neutral-600 sm:text-[8px]">Ava couldn’t verify the offer with an official source.</p>
-                </div>
-
-                <p className="mt-3 text-[7px] font-semibold sm:mt-4 sm:text-[9px]">What we checked</p>
-                <div className="mt-1 space-y-1 sm:mt-2 sm:space-y-1.5">
-                  <div className="flex items-center gap-1.5 rounded-lg bg-white px-1.5 py-1.5 text-[6px] shadow-[0_2px_8px_rgba(0,0,0,0.04)] sm:text-[8px]">
-                    <span className="text-[#0c7d53]">✓</span><span>Looked for an official offer</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 rounded-lg bg-white px-1.5 py-1.5 text-[6px] shadow-[0_2px_8px_rgba(0,0,0,0.04)] sm:text-[8px]">
-                    <span className="text-[#0c7d53]">✓</span><span>Reviewed the link and wording</span>
-                  </div>
-                </div>
-
-                <div className="mt-3 rounded-xl bg-[#eef3f7] p-2 sm:mt-4 sm:rounded-2xl sm:p-3">
-                  <p className="text-[7px] font-semibold sm:text-[9px]">What to do next</p>
-                  <p className="mt-1 text-[6px] leading-snug text-neutral-600 sm:text-[8px]">Don’t enter personal details. Verify through the company’s official site.</p>
-                </div>
-                </div>
-              )}
+          <div className="relative h-full w-full rounded-[2.1rem] bg-[#18181b] p-[5px] shadow-[0_24px_50px_rgba(0,0,0,0.22)] sm:p-[6px] lg:rounded-[2.4rem] lg:p-[7px]">
+            <div className="relative h-full w-full overflow-hidden rounded-[1.8rem] bg-[#efe7dc] lg:rounded-[2.05rem]">
+              <Image
+                src={shot.src}
+                alt={shot.alt}
+                fill
+                unoptimized
+                priority
+                draggable={false}
+                sizes="230px"
+                className="object-cover object-top"
+              />
+              {/* Punch-hole front camera */}
+              <div className="absolute left-1/2 top-[5px] z-10 size-[8px] -translate-x-1/2 rounded-full bg-[#0b0b0c] ring-1 ring-white/10 sm:top-[6px] sm:size-[10px] lg:size-[11px]" />
             </div>
           </div>
         </div>
