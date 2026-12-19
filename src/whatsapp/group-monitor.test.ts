@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { formatGroupLinkWarning, getMessageContext, IntervalScanQueue, isAdminParticipant, isBotAddressed, LinkVerdictCache, mentionTag, parseGroupCommand, stripBotMentions } from "./group-monitor";
+import { displayNameForModel, formatGroupLinkWarning, getMessageContext, IntervalScanQueue, isAdminParticipant, isBotAddressed, LinkVerdictCache, mentionTag, parseGroupCommand, stripBotMentions } from "./group-monitor";
 
 test("parses only explicit admin commands", () => {
   assert.equal(parseGroupCommand("!isitreal on"), "on");
@@ -93,4 +93,15 @@ test("strips only the bot's mention and builds tags", () => {
 
 test("link warning tags the sender", () => {
   assert.match(formatGroupLinkWarning([{ url: "https://bad.example", risk: "malicious", summary: "" }], "@2348012345678")!, /^⚠️ @2348012345678, careful/);
+});
+
+test("uses a neutral label when the WhatsApp name is blank, a number or only symbols", () => {
+  assert.equal(displayNameForModel("Ngozi 🌸"), "Ngozi 🌸");
+  assert.equal(displayNameForModel("Mama T"), "Mama T");
+  assert.equal(displayNameForModel("🔥🔥"), "A group member");
+  assert.equal(displayNameForModel("+234 801 234 5678"), "A group member");
+  assert.equal(displayNameForModel("."), "A group member");
+  assert.equal(displayNameForModel(undefined), "A group member");
+  assert.equal(displayNameForModel("李"), "A group member");
+  assert.equal(displayNameForModel("李明"), "李明");
 });

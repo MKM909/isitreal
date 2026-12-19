@@ -14,7 +14,7 @@ import { createWhatsAppQrPage, createWhatsAppQrStatusPage } from "./qr-html";
 import qrcodeTerminal from "qrcode-terminal";
 import {
   formatGroupLinkWarning, GROUP_ACTIVATION_NOTICE, GROUP_ADMIN_ONLY_NOTICE, GROUP_DEACTIVATION_NOTICE,
-  fileGroupPersistence, getMessageContext, IntervalScanQueue, isBotAddressed, mentionTag, stripBotMentions, isAdminParticipant, isGroupJid, LinkVerdictCache, MonitoredGroupStore, parseGroupCommand,
+  displayNameForModel, fileGroupPersistence, getMessageContext, IntervalScanQueue, isBotAddressed, mentionTag, stripBotMentions, isAdminParticipant, isGroupJid, LinkVerdictCache, MonitoredGroupStore, parseGroupCommand,
 } from "./group-monitor";
 import { FORGET_COMMAND } from "./conversation";
 import { createSessionStoreClient, SessionKeyValueStore, SessionLease, useSupabaseAuthState } from "./supabase-auth-state";
@@ -155,7 +155,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         return;
       }
     }
-    const sender = message.key.participant ?? undefined;
+    const sender = message.key.participant || message.participant || undefined;
     const warning = formatGroupLinkWarning(verdicts, sender ? mentionTag(sender) : "");
     if (!warning) {
       console.info("Checked a group link; no warning signs, nothing posted.");
@@ -196,15 +196,16 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     // In groups, an @mention of the bot (or a reply to one of its messages) is a direct question: answer now.
     const botIds = [socket.user?.id ?? "", socket.user?.lid ?? ""];
     const context = getMessageContext(message.message);
-    const sender = message.key.participant;
-    if (sender && isBotAddressed(context, botIds)) {
+    // Some group messages carry the author outside the key; fall back so a mention is never dropped.
+    const sender = message.key.participant || message.participant || undefined;
+    if (isBotAddressed(context, botIds)) {
       const own = parseWhatsAppMessageContent(message.message).text ?? "";
       const quoted = context.quotedMessage ? parseWhatsAppMessageContent(context.quotedMessage).text : null;
       const asked = stripBotMentions(own, botIds);
       const text = quoted && !isBotAddressedQuote(context, botIds)
         ? `${asked || "Is this real?"}\n\nThe message they are asking about:\n"${quoted.slice(0, 3_000)}"`
         : asked || "Hi";
-      void processDirectMessage(socket, jid, message, { sender, name: message.pushName?.trim() || "A group member", text })
+      void processDirectMessage(socket, jid, message, { sender, name: displayNameForModel(message.pushName), text })
         .catch(() => console.warn("A WhatsApp group mention could not be processed."));
       return;
     }
@@ -216,14 +217,17 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     socket: WASocket,
     jid: string,
     message: WAMessage,
-    group?: { sender: string; name: string; text: string },
+    group?: { sender?: string; name: string; text: string },
   ): Promise<void> => {
     const parsed = group ? { text: group.text, isImage: false } : parseWhatsAppMessageContent(message.message);
     console.info(group ? "The bot was mentioned in a group." : `Received a direct WhatsApp message (${parsed.isImage ? "image" : parsed.text ? "text" : "unsupported content"}).`);
     // In a group every reply quotes the person's message and tags them.
-    const say = (reply: string) => group
-      ? sendText(socket, jid, `${mentionTag(group.sender)} ${reply}`, message, [group.sender])
-      : sendText(socket, jid, reply);
+    // Tagging is by WhatsApp id, so it works for unsaved numbers and any display name.
+    const say = (reply: string) => !group
+      ? sendText(socket, jid, reply)
+      : group.sender
+        ? sendText(socket, jid, `${mentionTag(group.sender)} ${reply}`, message, [group.sender])
+        : sendText(socket, jid, reply, message);
     if (!parsed.text) {
       if (parsed.isImage) {
         await say("I can check screenshots in the Is It Real portal right now. WhatsApp image download and OCR are not enabled in this local connection test.");

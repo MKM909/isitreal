@@ -195,3 +195,14 @@ export function stripBotMentions(text: string, botIds: string[]): string {
 export function mentionTag(jid: string): string {
   return `@${bareUser(jid)}`;
 }
+
+/**
+ * A name safe to show the model. WhatsApp names can be blank, a phone number, or only symbols/emoji;
+ * those become a neutral label (the reply still tags the person by their WhatsApp id, so it reaches them).
+ */
+export function displayNameForModel(pushName: string | null | undefined): string {
+  const name = (pushName ?? "").replace(/[\u0000-\u001f\u200b-\u200f\u2028-\u202f]/g, "").trim().slice(0, 40);
+  const letters = name.match(/\p{L}/gu)?.length ?? 0;
+  if (letters < 2 || /^[+\d\s()-]+$/.test(name)) return "A group member";
+  return name;
+}
