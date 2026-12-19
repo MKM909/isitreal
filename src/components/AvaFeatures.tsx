@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import Image from "next/image";
 import { Check, Link2, ShieldAlert } from "lucide-react";
 
 const serif = { fontFamily: "var(--font-lora), Georgia, serif" };
@@ -52,21 +53,20 @@ function PhishingTile() {
 }
 
 const SOURCES = [
-  { initials: "GV", name: ".gov.ng", tint: "bg-emerald-600" },
-  { initials: "CB", name: "CBN", tint: "bg-sky-700" },
-  { initials: "P", name: "Punch", tint: "bg-neutral-800" },
+  { name: "EFCC", logo: "/sources/efcc.png" },
+  { name: "CBN", logo: "/sources/cbn.png" },
+  { name: "Punch", logo: "/sources/punch.png" },
 ];
 
 function SourcesTile() {
   return (
-    <ul className="w-full space-y-2">
+    <ul className="w-full space-y-2.5">
       {SOURCES.map((source) => (
-        <li key={source.name} className="flex items-center gap-2 rounded-full bg-neutral-50 py-1 pl-1 pr-1.5 ring-1 ring-neutral-200/70">
-          <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[8px] font-bold text-white ${source.tint}`}>{source.initials}</span>
-          <span className="flex-1 truncate text-left text-[11px] font-semibold text-neutral-800">{source.name}</span>
-          <span className="flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[10px] text-neutral-600 shadow-sm">
-            <Check size={10} strokeWidth={3} aria-hidden />
-            Checked
+        <li key={source.name} className="flex items-center gap-3 rounded-2xl bg-white px-3 py-2.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)] ring-1 ring-black/[0.03]">
+          <Image src={source.logo} alt="" width={28} height={28} className="h-7 w-7 shrink-0 rounded-full object-cover ring-1 ring-black/5" />
+          <span className="flex-1 text-left text-[13px] font-semibold text-neutral-800">{source.name}</span>
+          <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 text-white">
+            <Check size={12} strokeWidth={3.5} aria-hidden />
           </span>
         </li>
       ))}
@@ -95,11 +95,11 @@ function AlwaysOnTile() {
 
 /* ── Section ── */
 
-type Feature = { title: string; lines: [string, string]; tile: ReactNode };
+type Feature = { title: string; lines: [string, string]; tile: ReactNode; bare?: boolean };
 
 const FEATURES: Feature[] = [
   { title: "Spots phishing", lines: ["Catches fake links and look-alike", "sites before you tap them."], tile: <PhishingTile /> },
-  { title: "Checks the right sources", lines: ["Official sites and news outlets", "from your country."], tile: <SourcesTile /> },
+  { title: "Checks the right sources", lines: ["Official sites and news outlets", "from your country."], tile: <SourcesTile />, bare: true },
   { title: "Always on", lines: ["Awake 24/7, even when", "the scam lands at 3 AM."], tile: <AlwaysOnTile /> },
 ];
 
@@ -120,7 +120,7 @@ export function AvaFeatures() {
         <div className="mt-12 grid gap-4 sm:mt-16 md:grid-cols-3 md:gap-5">
           {FEATURES.map((feature) => (
             <article key={feature.title} className="flex flex-col items-center rounded-3xl bg-gradient-to-b from-[#eaedf2] to-[#f2f3f6] px-6 pb-10 pt-10">
-              <div className="flex h-[160px] w-[216px] items-center justify-center rounded-2xl bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)]" aria-hidden>
+              <div className={`flex h-[160px] w-[216px] items-center justify-center ${feature.bare ? "" : "rounded-2xl bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)]"}`} aria-hidden>
                 {feature.tile}
               </div>
               <h3 className="mt-9 text-2xl text-black" style={serif}>{feature.title}</h3>
