@@ -44,6 +44,7 @@ export function formatGroupLinkWarning(links: Array<{ url: string; risk: string;
     `⚠️ ${senderTag ? senderTag + ", careful" : "Careful"}: the link you shared looks risky.`,
     ...lines,
     "Everyone: please don't open it or enter passwords, BVN, card details or codes there, and don't forward it.",
+    "If you already opened it or typed anything in, message me privately and I'll help you.",
   ].join("\n");
 }
 

@@ -67,6 +67,9 @@ export function formatInvestigationReply(result: {
   if (limitations.length > 0) {
     messages.push(boundedWhatsAppMessage("One thing to keep in mind: " + limitations.join(" ")));
   }
+  if (result.links.some((link) => link.risk === "malicious" || link.risk === "suspicious")) {
+    messages[messages.length - 1] = boundedWhatsAppMessage(`${messages[messages.length - 1]}\n\n${PHISHING_FOLLOW_UP}`);
+  }
   return messages;
 }
 
@@ -136,3 +139,5 @@ function firstString(...values: unknown[]): string | null {
 function asRecord(value: unknown): Record<string, any> {
   return typeof value === "object" && value !== null ? value as Record<string, any> : {};
 }
+
+export const PHISHING_FOLLOW_UP = "Have you already opened that link or typed anything into it? Tell me, and I'll help you with what to do next.";

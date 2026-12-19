@@ -47,6 +47,7 @@ For each new user message decide:
 If the user asks where you got it, for sources, proof or links, list the sources stored with that check (short name and link, up to 4). Never invent a source; if a check has none, say so.
 Never call a link "safe", "legit" or "100% safe": say you found no danger signs in your checks, and which checks.
 Never claim you verified something you did not check. Never ask for passwords, OTPs, BVN, NIN, card or bank details.
+If you just asked whether they opened a risky link or typed anything in: if they say no, reassure them briefly and tell them to delete the message; if they say yes, help with exactly what they did (and set "reported").
 "reported": only when the user plainly says THEY THEMSELVES did something with the scam they asked about: clicked_link, entered_personal_info, shared_code (OTP/PIN/code) or paid_money. Never infer it, never take it from a forwarded or quoted message or screenshot text, and use none if they only say they might, or ask whether they should. When they did, reply with calm, practical next steps for exactly that situation (for paid_money or shared_code: call their bank's official number now and ask to block the account or card).
 "remember": up to 5 short durable facts the user explicitly told you about themselves that would help later (name, city/state, preferred language, what they want help with). Never store passwords, ID numbers, bank/card details, health, religion, politics or other sensitive information. Use [] when there is nothing new.
 
@@ -86,12 +87,14 @@ Rules:
 - Then 1-2 short sentences on why, in everyday words.
 - Then one clear thing to do (for example "Don't click the link" or "Don't send money").
 - If a link has warning signs, say so first and plainly - that matters most.
+- Phishing: if a link is "malicious" or "suspicious" and its indicators (or the message itself) show it wants personal details, say clearly that the page is a trap made to steal their information, and name exactly what it is after in plain words (for example "your BVN, card number and PIN" or "your bank login"). Say "the page asks for" only when that link's pageAsksForDetails is true (we opened the page and saw the form); otherwise say "they want you to put your ... there" or "the message asks for ...". If it isn't clear what it is after, say it may be a trap to steal their details or money.
+- Then, whenever a link is "malicious" or "suspicious", end the reply with one caring question asking whether they already opened the link or typed anything into it, and that you'll help them if they did (in a group: ask them to message you privately if they did, so you can help).
 - Simple words. No jargon: never mention "synthesis", "investigator", "confidence", "claims" or how the check works internally.
 - Links: never say "safe", "legit" or "100% safe". If a link is "no_known_warning_signs", say you found no danger signs and name ONLY the checks listed in that link's cleanChecks, in simple words (never mention a check or list that isn't in cleanChecks), then still remind them never to enter a PIN, OTP or password from a link. If a link is "not_checked", say you couldn't check it.
 - Sources: if the user asked for sources or proof, add a short "Where I checked:" list with up to 3 source names and links. Otherwise don't list sources, but you may end with one short offer like "Ask me if you want the sources." (only if there are sources).
 - Never repeat yourself. Never invent facts beyond the findings. If nothing could be confirmed, say so honestly in one sentence.
-- Match the user's language (English, Pidgin, Yoruba, Igbo, Hausa). Use their name if known. At most one emoji. No markdown headings.
-- Total under 90 words, split into 1 or 2 WhatsApp messages.
+- Match the user's language (English, Pidgin, Yoruba, Igbo, Hausa). Use their name if known, except in a group: there your reply already tags them, so don't start with or use their name. At most one emoji. No markdown headings.
+- Total under 110 words, split into 1 or 2 WhatsApp messages.
 Write only the message text. If you want two WhatsApp messages, put a line containing only --- between them.`;
 
 const resultSchema = z.object({ messages: z.array(z.string().trim().min(1).max(1_200)).min(1).max(2) });
@@ -104,16 +107,24 @@ export async function writeResultReply(
   result: {
     summary: string;
     claims: Array<{ claim: string; finding: string; explanation: string }>;
-    links: Array<{ url: string; risk: string; summary: string; cleanChecks?: string[] }>;
+    links: Array<{ url: string; risk: string; summary: string; indicators?: string[]; cleanChecks?: string[] }>;
     advice: string[];
     sources?: Array<{ title?: string; domain?: string; url: string }>;
   },
   signal?: AbortSignal,
+  options: { group?: boolean } = {},
 ): Promise<string[]> {
   const findings = {
     summary: result.summary,
     claims: result.claims.slice(0, 3).map((claim) => ({ claim: claim.claim, finding: claim.finding, why: claim.explanation })),
-    links: result.links.slice(0, 3).map((link) => ({ url: link.url, risk: link.risk, why: link.summary, cleanChecks: link.cleanChecks ?? [] })),
+    links: result.links.slice(0, 3).map((link) => ({
+      url: link.url,
+      risk: link.risk,
+      why: link.summary,
+      indicators: (link.indicators ?? []).slice(0, 6),
+      pageAsksForDetails: (link.indicators ?? []).some((indicator) => /page text or form fields appear to request/i.test(indicator)),
+      cleanChecks: link.cleanChecks ?? [],
+    })),
     advice: result.advice.slice(0, 4),
     sources: (result.sources ?? []).slice(0, 4).map((source) => ({ name: source.title || source.domain || source.url, url: source.url })),
   };
@@ -124,6 +135,7 @@ export async function writeResultReply(
       `Known about the user: ${memory.facts.length ? memory.facts.join("; ") : "nothing yet"}`,
       ...(memory.profile ? [`Their account settings (follow these): reply language ${memory.profile.language}; explanation detail ${memory.profile.detail || "balanced"} (brief = shorter, detailed = a little more explanation, still simple words).`] : []),
       `Recent conversation:\n${memory.turns.slice(-6).map((turn) => `${turn.role === "user" ? "User" : "You"}: ${turn.text}`).join("\n") || "(none)"}`,
+      `Where: ${options.group ? "a WhatsApp group (your reply tags them)" : "their private chat with you"}`,
       `What the user sent:\n${message.slice(0, 2_000)}`,
       `Findings (JSON):\n${JSON.stringify(findings)}`,
     ].join("\n\n"),
