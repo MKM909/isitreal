@@ -4,6 +4,7 @@ import Image from "next/image";
 import { siteConfig } from "../lib/site-config";
 import HeroPhoneMockup from "../components/HeroPhoneMockup";
 import { AvaFeatures } from "../components/AvaFeatures";
+import { PlatformDock } from "../components/PlatformDock";
 
 function ConversationAvatar({ kind, className = "" }: { kind: "person" | "ava"; className?: string }) {
   const isAva = kind === "ava";
@@ -189,6 +190,9 @@ export default function HomePage() {
 
       {/* ── Ava features ── */}
       <AvaFeatures />
+
+      {/* ── Where Ava works ── */}
+      <PlatformDock />
 
       {/* ── Pre-Footer Banner (Mountain Range) ── */}
       <section className="pt-4 sm:pt-8 pb-6 sm:pb-8 bg-[#f7f7f7] px-4 sm:px-6 lg:px-8">
