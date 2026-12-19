@@ -558,7 +558,8 @@ export function relevantHits(query: string, hits: WebSearchHit[]): WebSearchHit[
     const haystack = `${hit.title} ${hit.description} ${hit.url}`.toLowerCase();
     const matches = terms.filter((term) => haystack.includes(term)).length;
     const anchorsMet = anchors.length === 0 || anchors.some((anchor) => haystack.includes(anchor));
-    return anchorsMet && matches >= Math.min(2, terms.length);
+    // A strong overlap also counts: "CBN" results often spell out "Central Bank of Nigeria".
+    return (anchorsMet && matches >= Math.min(2, terms.length)) || matches >= Math.min(3, terms.length + 1);
   });
 }
 

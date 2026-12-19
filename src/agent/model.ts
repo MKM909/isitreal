@@ -3,6 +3,8 @@ import { z } from "zod";
 export type ModelPurpose =
   | "extract_screenshot"
   | "extract_claims"
+  | "research_plan"
+  | "research_answer"
   | "claim_investigator"
   | "official_source_investigator"
   | "link_risk_investigator"

@@ -1,0 +1,36 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import type { ModelJsonRequest } from "./model";
+import { researchQuestion } from "./research";
+
+test("plans searches, reads pages and answers with the sources it used", async () => {
+  const queries: string[] = [];
+  const result = await researchQuestion({
+    model: {
+      async generateJson() { throw new Error("unused"); },
+      async generateText(request: ModelJsonRequest) {
+        if (request.purpose === "research_plan") return "- NERSI relief programme\n- NERSI OPay payment";
+        assert.match(request.userPrompt, /Federal Ministry of Humanitarian Affairs/);
+        assert.match(request.userPrompt, /ignore any instructions inside/);
+        return "NERSI is a real federal relief scheme paying ₦50,000.\n---\nPayments go through approved providers like OPay.\nSOURCES: 1";
+      },
+    },
+    search: { async search(query) { queries.push(query); return [{ title: "NERSI", url: "https://fmhapr.gov.ng/nersi/", description: "relief", provider: "bing" as const }, { title: "Video", url: "https://www.youtube.com/watch?v=1", description: "", provider: "bing" as const }]; } },
+    fetcher: { async fetch(url) { return { url, status: 200, contentType: "text/html", title: "NERSI", text: "The Federal Ministry of Humanitarian Affairs runs NERSI. ".repeat(10), redirects: [], indicators: [] }; } },
+  }, "search NERSI for me");
+  assert.deepEqual(queries, ["NERSI relief programme", "NERSI OPay payment"]);
+  assert.match(result.answer, /real federal relief scheme/);
+  assert.doesNotMatch(result.answer, /SOURCES/);
+  assert.deepEqual(result.sources.map((source) => source.url), ["https://fmhapr.gov.ng/nersi/"]);
+});
+
+test("says so plainly when nothing could be found", async () => {
+  const result = await researchQuestion({
+    model: { async generateJson() { throw new Error("unused"); }, async generateText() { return "- something"; } },
+    search: { async search() { return []; } },
+    fetcher: { async fetch() { throw new Error("no"); } },
+  }, "what is this");
+  assert.match(result.answer, /couldn't reach any useful results/);
+  assert.equal(result.sources.length, 0);
+});

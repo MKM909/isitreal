@@ -23,6 +23,7 @@ import {
 } from "./source-registry";
 import { SafeWebFetcher, getUrlIndicators, type FetchedPage } from "./web-fetch";
 import { WebSearchService, type WebSearchHit } from "./web-search";
+import { sharedWebSearch } from "./shared-search";
 import { checkThreatIntel, type ThreatIntelResult } from "./threat-intel";
 import { normalizePresentationPreferences, normalizeRegion } from "./personalization";
 
@@ -475,8 +476,6 @@ export function createInvestigationHarness(dependencies: InvestigationDependenci
   };
 }
 
-// Shared so the search cache and the DuckDuckGo circuit breaker carry across investigations.
-const sharedWebSearch = new WebSearchService();
 
 export async function runInvestigation(
   input: InvestigationInput,

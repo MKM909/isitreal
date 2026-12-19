@@ -30,7 +30,7 @@ export interface ConversationContext {
 export const FORGET_COMMAND = /^[!/](?:forget|forget me|reset)\s*$/i;
 
 const decisionSchema = z.object({
-  action: z.enum(["reply", "investigate"]),
+  action: z.enum(["reply", "investigate", "search"]),
   reply: z.string().trim().max(3_000).optional().default(""),
   claimToCheck: z.string().trim().max(4_000).optional().default(""),
   remember: z.array(z.string().trim().min(1).max(200)).max(5).optional().default([]),
@@ -57,6 +57,7 @@ You have long-term memory of this chat: earlier messages, things the user told y
 
 For each new user message decide:
 - "investigate": the user is sharing or asking about a specific factual claim, news, offer, job, grant, giveaway, account alert, or message that should be fact-checked with fresh evidence. Put the full claim to check, made self-contained using the conversation (resolve "this", "that one", "the second link"), in claimToCheck. Leave reply empty.
+- "search": the user asks you to look something up or find out about something, or asks an open question that needs current or specific facts you don't reliably know ("search NERSI", "what is this app?", "who is the new CBN governor?", "is Moniepoint a real bank?", "what's this?" about something they sent, "check online for me"). It's a question to answer, not a message to judge as real or fake. Put a self-contained search question in CLAIM (resolve "this"/"that" from the conversation). Leave REPLY empty. Use "investigate" instead when they forward a message/offer/link and want to know if it's real or a scam.
 - "reply": anything else - greetings, thanks, small talk, questions about you, follow-up questions about a past check ("why?", "explain more", "what should I do?"), general safety advice. Write the reply. When answering about a past check, use ONLY the stored findings; do not invent new evidence, sources or verdicts. If the user wants an up-to-date answer on a past claim, choose "investigate" instead.
 If the user asks where you got it, for sources, proof or links, list the sources stored with that check (short name and link, up to 4). Never invent a source; if a check has none, say so.
 Never call a link "safe", "legit" or "100% safe": say you found no danger signs in your checks, and which checks.
@@ -67,8 +68,8 @@ If you just asked whether they opened a risky link or typed anything in: if they
 "remember": up to 5 short durable facts the user explicitly told you about themselves that would help later (name, city/state, preferred language, what they want help with). Never store passwords, ID numbers, bank/card details, health, religion, politics or other sensitive information. Use [] when there is nothing new.
 
 Answer in exactly this format (five labelled lines, REPLY last; REPLY may continue on following lines):
-ACTION: reply or investigate
-CLAIM: the self-contained claim to check, or none
+ACTION: reply, investigate or search
+CLAIM: the self-contained claim to check (investigate) or question to look up (search), or none
 REPORTED: none, clicked_link, entered_personal_info, shared_code or paid_money
 REMEMBER: facts to remember separated by " | ", or none
 REPLY: your message to the user (leave empty when ACTION is investigate)`;
@@ -179,7 +180,7 @@ export async function decideConversationTurn(model: ModelGateway, memory: Conver
       });
       const decision = decisionSchema.parse(parseTurnText(raw));
       if (decision.action === "reply" && !decision.reply) throw new Error("The conversation model returned an empty reply.");
-      if (decision.action === "investigate" && !decision.claimToCheck) decision.claimToCheck = message;
+      if (decision.action !== "reply" && !decision.claimToCheck) decision.claimToCheck = message;
       return decision;
     } catch (error) {
       lastError = error;
@@ -193,7 +194,8 @@ export function parseTurnText(text: string): { action: string; reply: string; cl
   const field = (label: string) => text.match(new RegExp(`^\\s*\\**${label}\\**\\s*:\\s*(.*)$`, "im"))?.[1]?.trim() ?? "";
   const replyMatch = text.match(/^\s*\**REPLY\**\s*:\s*([\s\S]*)$/im);
   const none = (value: string) => (/^(none|n\/a|-)?\.?$/i.test(value.trim()) ? "" : value.trim());
-  const action = field("ACTION").toLowerCase().includes("investigate") ? "investigate" : "reply";
+  const actionField = field("ACTION").toLowerCase();
+  const action = actionField.includes("investigate") ? "investigate" : actionField.includes("search") ? "search" : "reply";
   const reply = replyMatch ? replyMatch[1]!.trim() : (/^\s*ACTION\s*:/im.test(text) ? "" : text.trim());
   return {
     action,

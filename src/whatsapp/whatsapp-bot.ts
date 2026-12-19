@@ -74,8 +74,10 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   const checkTails = new Map<string, Promise<void>>();
   const activeChecks = new Map<string, Array<{ claim: string; startedAt: number }>>();
   const CHECK_ACKS = new Set<string>([INITIAL_INVESTIGATION_ACKNOWLEDGEMENT]);
+  const SEARCH_ACK = "Ok, let me look it up.";
   const QUEUED_CHECK_ACK = "Got it. I'm still finishing your earlier check, so I'll look at this one right after.";
   CHECK_ACKS.add(QUEUED_CHECK_ACK);
+  CHECK_ACKS.add(SEARCH_ACK);
   let sendTail: Promise<void> = Promise.resolve();
   let lastSentAt = 0;
   const seenMessageIds = new Set<string>();
@@ -285,13 +287,13 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     };
     const showTypingIn = () => { void socket.sendPresenceUpdate("composing", jid).catch(() => undefined); };
     /** Runs a check in this chat's check lane; the conversation lane is released straight away. */
-    const startCheck = (claimToCheck: string): void => {
+    const startCheck = (claimToCheck: string, kind: "check" | "search" = "check"): void => {
       checkStarted = true;
       const busy = (activeChecks.get(jid)?.length ?? 0) > 0;
-      const entry = { claim: claimToCheck, startedAt: Date.now() };
+      const entry = { claim: kind === "search" ? `Looking up: ${claimToCheck}` : claimToCheck, startedAt: Date.now() };
       activeChecks.set(jid, [...(activeChecks.get(jid) ?? []), entry]);
       queueDepth += 1;
-      const acknowledged = say(busy ? QUEUED_CHECK_ACK : INITIAL_INVESTIGATION_ACKNOWLEDGEMENT).catch(() => undefined);
+      const acknowledged = say(busy ? QUEUED_CHECK_ACK : kind === "search" ? SEARCH_ACK : INITIAL_INVESTIGATION_ACKNOWLEDGEMENT).catch(() => undefined);
       const checkTail = (checkTails.get(jid) ?? Promise.resolve())
         .then(async () => {
           await acknowledged;
@@ -300,6 +302,18 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           showTyping();
           const typingTimer = setInterval(showTyping, 8_000);
           try {
+            if (kind === "search") {
+              // Research sub-agent: looks it up and answers; no scam verdict.
+              const found = await callServiceApi<{ messages: string[] }>(apiUrl, apiToken, "/api/whatsapp/research", {
+                chatId: jid, aliases, question: claimToCheck, message: group ? `${group.name}: ${text}` : text,
+              });
+              for (const [index, reply] of found.messages.entries()) {
+                if (index === 0) await say(reply);
+                else { answered.push(reply); showTyping(); await sendText(socket, jid, reply); }
+              }
+              console.info("Sent a WhatsApp search answer.");
+              return;
+            }
               const nextProgressMessage = createProgressMessageSelector();
               const result = await runInvestigation(apiUrl, apiToken, claimToCheck, (event) => {
                 const update = nextProgressMessage(event.stage);
@@ -383,7 +397,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           }
           // Long-term memory lives in the Supabase graph store, behind the app's own API.
           let claimToCheck: string;
-          const turn = await callServiceApi<{ action: "reply" | "investigate"; reply: string; claimToCheck: string }>(
+          const turn = await callServiceApi<{ action: "reply" | "investigate" | "search"; reply: string; claimToCheck: string }>(
             apiUrl, apiToken, "/api/whatsapp/turn", {
               chatId: jid,
               aliases,
@@ -400,6 +414,10 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
                 else { answered.push(bubble); showTypingIn(); await sendText(socket, jid, bubble); }
               }
               console.info("Sent a conversational WhatsApp reply.");
+              return;
+            }
+            if (turn.action === "search") {
+              startCheck(turn.claimToCheck || text, "search");
               return;
             }
             claimToCheck = turn.action === "investigate" && turn.claimToCheck ? turn.claimToCheck : text;
