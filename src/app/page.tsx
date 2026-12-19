@@ -73,7 +73,9 @@ export default function HomePage() {
           {/* CTAs */}
           <div className="mt-8 flex flex-row items-center justify-center gap-2.5 sm:gap-3">
             <Link
-              href="/app"
+              href={siteConfig.whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
               className="inline-flex items-center justify-center gap-2 rounded-full bg-black px-5 py-3 sm:px-7 sm:py-3.5 text-xs sm:text-sm font-semibold text-white hover:bg-neutral-800 transition-colors cursor-pointer whitespace-nowrap"
             >
               <svg aria-hidden="true" className="h-4 w-4 shrink-0 fill-current" viewBox="-1.5 -1.5 27 27">
@@ -124,7 +126,7 @@ export default function HomePage() {
             <ol aria-label="Example conversation with Ava" className="space-y-4">
               <li aria-label="Message from you" className="flex items-start gap-0 pt-1">
                 <ConversationAvatar kind="person" className="-mr-4 sm:-mr-5" />
-                <div className="relative max-w-[82%] -rotate-1 rounded-2xl rounded-bl-md bg-[#efefef] p-4 pl-8 text-left sm:max-w-[76%] sm:pl-9">
+                <div className="relative max-w-[82%] -rotate-1 rounded-[1.75rem] bg-[#efefef] p-4 pl-8 text-left sm:max-w-[76%] sm:pl-9">
                   <p className="text-sm leading-6 text-neutral-800 sm:text-base">
                     The government is giving ₦50,000 to vulnerable families. Click this link to claim now:
                     <span className="mt-1 block break-all font-medium text-emerald-900">grant-support.example/claim</span>
@@ -133,14 +135,14 @@ export default function HomePage() {
               </li>
 
               <li aria-label="Ava replies" className="flex items-center justify-end gap-0">
-                <div className="relative z-0 max-w-[82%] rotate-1 rounded-2xl rounded-br-md border border-neutral-200 bg-white p-4 pr-8 text-left sm:max-w-[76%] sm:pr-9">
+                <div className="relative z-0 max-w-[82%] rotate-1 rounded-[1.75rem] bg-white p-4 pr-8 text-left shadow-[0_2px_10px_rgba(0,0,0,0.04)] sm:max-w-[76%] sm:pr-9">
                   <p className="text-sm leading-6 text-neutral-800 sm:text-base">Let me check that out.</p>
                 </div>
                 <ConversationAvatar kind="ava" className="-ml-4 sm:-ml-5" />
               </li>
 
               <li aria-label="Ava is checking the message" className="flex items-center justify-end gap-0">
-                <div className="relative z-0 max-w-[82%] -rotate-1 rounded-2xl rounded-br-md border border-neutral-200 bg-white p-4 pr-8 text-left sm:max-w-[76%] sm:pr-9">
+                <div className="relative z-0 max-w-[82%] -rotate-1 rounded-[1.75rem] bg-white p-4 pr-8 text-left shadow-[0_2px_10px_rgba(0,0,0,0.04)] sm:max-w-[76%] sm:pr-9">
                   <p className="text-sm leading-6 text-neutral-800 sm:text-base">
                     Okay, I’m seeing a warning sign with the link. I’m checking the official programme details too.
                   </p>
@@ -148,44 +150,20 @@ export default function HomePage() {
                 <ConversationAvatar kind="ava" className="-ml-4 sm:-ml-5" />
               </li>
 
-              <li aria-label="Ava's check and sources" className="flex items-start justify-end gap-0 pt-1">
-                <div className="relative z-0 w-full min-w-0 max-w-[calc(100%_-_2rem)] rotate-[0.5deg] rounded-2xl rounded-br-md border border-neutral-200 bg-white p-4 pr-8 text-left sm:max-w-[82%] sm:p-5 sm:pr-9">
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-base font-semibold tracking-tight text-neutral-900 sm:text-lg">
-                      The support may be real. This link is suspicious.
-                    </h3>
-                    <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-medium text-amber-900">Needs caution</span>
-                  </div>
-                  <p className="mt-2 text-sm leading-6 text-neutral-700 sm:text-base">
-                    The ₦50,000 support is for selected households, but there’s no public claim or registration link. The Ministry says selected people are contacted by approved payment providers. Don’t open this link or share your PIN, OTP, or BVN.
+              <li aria-label="Ava asks if you clicked the link" className="flex items-center justify-end gap-0">
+                <div className="relative z-0 max-w-[82%] rotate-1 rounded-[1.75rem] bg-white p-4 pr-8 text-left shadow-[0_2px_10px_rgba(0,0,0,0.04)] sm:max-w-[76%] sm:pr-9">
+                  <p className="text-sm leading-6 text-neutral-800 sm:text-base">
+                    Have you clicked the link already? If so, tell me what happened and I can help you protect your information.
                   </p>
-                  <div className="mt-4 border-t border-neutral-100 pt-3">
-                    <h4 className="text-xs font-semibold uppercase tracking-wide text-neutral-600">Sources checked</h4>
-                    <ul className="mt-2 space-y-3">
-                      <li>
-                        <a
-                          href="https://fmhapr.gov.ng/news/nersi-frequently-asked-questions-on-the-%E2%82%A650000-relief-support/"
-                          target="_blank"
-                          rel="noreferrer noopener"
-                          className="text-sm font-medium text-emerald-800 underline decoration-emerald-300 underline-offset-2 hover:text-emerald-950"
-                        >
-                          Federal Ministry: NERSI ₦50,000 support FAQ
-                        </a>
-                        <p className="mt-1 text-xs leading-5 text-neutral-600">No public registration link; selected beneficiaries are contacted by approved providers.</p>
-                      </li>
-                      <li>
-                        <a
-                          href="https://factcheck.thecable.ng/fact-check-viral-n50000-fg-cash-transfer-links-on-whatsapp-are-phishing-attempts/"
-                          target="_blank"
-                          rel="noreferrer noopener"
-                          className="text-sm font-medium text-emerald-800 underline decoration-emerald-300 underline-offset-2 hover:text-emerald-950"
-                        >
-                          TheCable Check: Viral ₦50,000 WhatsApp links
-                        </a>
-                        <p className="mt-1 text-xs leading-5 text-neutral-600">Similar claim links were flagged as suspicious phishing attempts.</p>
-                      </li>
-                    </ul>
-                  </div>
+                </div>
+                <ConversationAvatar kind="ava" className="-ml-4 sm:-ml-5" />
+              </li>
+
+              <li aria-label="Ava's final response" className="flex items-start justify-end gap-0 pt-1">
+                <div className="relative z-0 w-full min-w-0 max-w-[calc(100%_-_2rem)] rotate-[0.5deg] rounded-[1.75rem] bg-white p-4 pr-8 text-left shadow-[0_2px_10px_rgba(0,0,0,0.04)] sm:max-w-[82%] sm:p-5 sm:pr-9">
+                  <p className="text-sm leading-6 text-neutral-700 sm:text-base">
+                    The ₦50,000 support is for selected households, but there’s no public claim or registration link. The Ministry says selected people are contacted by approved payment providers. This is a phishing link that could steal your personal and banking data. Don’t open it or share your PIN, OTP, or BVN.
+                  </p>
                 </div>
                 <ConversationAvatar kind="ava" className="-ml-4 sm:-ml-5" />
               </li>

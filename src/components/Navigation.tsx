@@ -1,7 +1,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Message01Icon } from "@hugeicons/core-free-icons";
+import { Login02Icon } from "@hugeicons/core-free-icons";
 import { siteConfig } from "../lib/site-config";
 
 export const Navigation = () => {
@@ -33,18 +33,16 @@ export const Navigation = () => {
           </Link>
         </div>
 
-        {/* ── Right: Message Ava ── */}
+        {/* ── Right: Get Started ── */}
         <div className="flex items-center justify-end gap-3 min-w-0 sm:min-w-[120px]">
           <Link
-            href={siteConfig.whatsappUrl}
-            target="_blank"
-            rel="noopener noreferrer"
+            href="/portal/sign-in"
             className="flex h-10 w-10 items-center justify-center text-black hover:text-neutral-700 transition-colors text-sm font-semibold sm:h-12 sm:w-auto sm:rounded-full sm:bg-black sm:px-7 sm:py-0 sm:text-white sm:hover:bg-neutral-800 sm:hover:text-white"
-            aria-label="Message Ava"
-            title="Message Ava"
+            aria-label="Get Started"
+            title="Get Started"
           >
             <HugeiconsIcon
-              icon={Message01Icon}
+              icon={Login02Icon}
               size={22}
               strokeWidth={1.8}
               className="sm:hidden shrink-0 text-black"
