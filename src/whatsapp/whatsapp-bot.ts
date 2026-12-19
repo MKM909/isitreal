@@ -16,6 +16,7 @@ import {
   formatGroupLinkWarning, GROUP_ACTIVATION_NOTICE, GROUP_ADMIN_ONLY_NOTICE, GROUP_DEACTIVATION_NOTICE,
   fileGroupPersistence, IntervalScanQueue, isAdminParticipant, isGroupJid, LinkVerdictCache, MonitoredGroupStore, parseGroupCommand,
 } from "./group-monitor";
+import { FORGET_COMMAND } from "./conversation";
 import { createSessionStoreClient, SessionKeyValueStore, useSupabaseAuthState } from "./supabase-auth-state";
 import { selectWhatsAppWebVersion } from "./wa-version";
 
@@ -206,24 +207,56 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     queueDepth += 1;
     queueTail = queueTail
       .then(async () => {
+        const text = parsed.text!;
         try {
-          const answer = await answerStableProductQuestion(apiUrl, apiToken, parsed.text!);
-          if (answer) {
-            await sendText(socket, jid, answer);
-            console.info("Sent a WhatsApp product answer.");
+          if (FORGET_COMMAND.test(text)) {
+            await callServiceApi(apiUrl, apiToken, "/api/whatsapp/forget", { chatId: jid });
+            await sendText(socket, jid, "Done. I've deleted everything I remembered about this chat.");
             return;
           }
+          // Long-term memory lives in the Supabase graph store, behind the app's own API.
+          let claimToCheck: string;
+          const turn = await callServiceApi<{ action: "reply" | "investigate"; reply: string; claimToCheck: string }>(
+            apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, text },
+          ).catch(() => null);
+          if (turn) {
+            if (turn.action === "reply" && collectHttpUrls(text).length === 0) {
+              await sendText(socket, jid, turn.reply);
+              console.info("Sent a conversational WhatsApp reply.");
+              return;
+            }
+            claimToCheck = turn.action === "investigate" && turn.claimToCheck ? turn.claimToCheck : text;
+            if (collectHttpUrls(text).length > 0 && collectHttpUrls(claimToCheck).length === 0) claimToCheck = `${claimToCheck}\n${collectHttpUrls(text).join("\n")}`;
+          } else {
+            console.warn("Conversation memory unavailable; using the fixed reply paths.");
+            const answer = await answerStableProductQuestion(apiUrl, apiToken, text);
+            if (answer) {
+              await sendText(socket, jid, answer);
+              console.info("Sent a WhatsApp product answer.");
+              return;
+            }
+            claimToCheck = text;
+          }
+
           await sendText(socket, jid, INITIAL_INVESTIGATION_ACKNOWLEDGEMENT);
           const nextProgressMessage = createProgressMessageSelector();
-          const result = await runInvestigation(apiUrl, apiToken, parsed.text!, (event) => {
+          const result = await runInvestigation(apiUrl, apiToken, claimToCheck, (event) => {
             const update = nextProgressMessage(event.stage);
             if (!update) return;
             void sendText(socket, jid, update).catch(() => undefined);
           });
           await sendTail;
-          for (const reply of formatInvestigationReply(result)) {
+          const replies = formatInvestigationReply(result);
+          for (const reply of replies) {
             await sendText(socket, jid, reply);
           }
+          void callServiceApi(apiUrl, apiToken, "/api/whatsapp/cases", {
+            chatId: jid,
+            submission: claimToCheck.slice(0, 8_000),
+            urls: collectHttpUrls(claimToCheck),
+            replyText: replies.join("\n"),
+            response: result,
+          }).catch(() => console.warn("The WhatsApp case could not be saved to memory."));
           console.info("Sent the final WhatsApp investigation response.");
         } catch {
           await sendText(socket, jid, "I couldn’t complete the check just now. Please try again shortly, or use the Is It Real portal to submit the message.");
@@ -335,6 +368,18 @@ async function writePrivateHtml(path: string, html: string): Promise<void> {
   await chmod(temporaryPath, 0o600);
   await rename(temporaryPath, path);
   await chmod(path, 0o600);
+}
+
+async function callServiceApi<T = unknown>(apiUrl: string, token: string | undefined, path: string, body: unknown): Promise<T> {
+  if (!token) throw new Error("INVESTIGATION_API_TOKEN is required for WhatsApp memory.");
+  const response = await fetch(new URL(path, apiUrl), {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(45_000),
+  });
+  if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}.`);
+  return await response.json() as T;
 }
 
 async function answerStableProductQuestion(apiUrl: string, token: string | undefined, text: string): Promise<string | null> {

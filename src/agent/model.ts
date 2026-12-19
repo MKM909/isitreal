@@ -8,7 +8,8 @@ export type ModelPurpose =
   | "link_risk_investigator"
   | "synthesize_investigation"
   | "case_follow_up"
-  | "product_question";
+  | "product_question"
+  | "whatsapp_chat";
 
 export interface ModelJsonRequest {
   purpose: ModelPurpose;

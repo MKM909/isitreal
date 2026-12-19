@@ -1,0 +1,49 @@
+import { z } from "zod";
+
+import { DeepSeekClient } from "@/agent/model";
+import { HttpBodyError, readJsonLimited } from "@/lib/http-body";
+import { isValidServiceBearer, serviceApiError } from "@/lib/service-bearer";
+import { WhatsAppChatMemory } from "@/memory/whatsapp-memory";
+import { decideConversationTurn } from "@/whatsapp/conversation";
+
+const requestSchema = z.object({
+  chatId: z.string().trim().min(3).max(200),
+  text: z.string().trim().min(1).max(8_000),
+}).strict();
+
+export const runtime = "nodejs";
+export const maxDuration = 45;
+
+/** Decides how to answer one WhatsApp DM using the chat's long-term graph memory, and records the turn. */
+export async function POST(request: Request): Promise<Response> {
+  if (!isValidServiceBearer(request)) return serviceApiError("UNAUTHORIZED", "A valid service token is required.", 401);
+  let body: unknown;
+  try { body = await readJsonLimited(request, 12_000); }
+  catch (caught) {
+    const error = caught instanceof HttpBodyError ? caught : new HttpBodyError(400, "Send a valid JSON request.");
+    return serviceApiError("INVALID_BODY", error.message, error.status);
+  }
+  const parsed = requestSchema.safeParse(body);
+  if (!parsed.success) return serviceApiError("VALIDATION_ERROR", "Send chatId and text.", 422);
+  const { chatId, text } = parsed.data;
+
+  let memory: WhatsAppChatMemory;
+  try { memory = await WhatsAppChatMemory.open(chatId); }
+  catch { return serviceApiError("MEMORY_UNAVAILABLE", "WhatsApp chat memory is not available.", 503); }
+
+  try {
+    const context = await memory.loadContext(text);
+    const decision = await decideConversationTurn(new DeepSeekClient({ timeoutMs: 35_000 }), context, text, request.signal);
+    await Promise.all([
+      memory.addTurns(decision.action === "reply" ? [{ role: "user", text }, { role: "assistant", text: decision.reply }] : [{ role: "user", text }]),
+      memory.remember(decision.remember),
+    ]);
+    return Response.json(
+      { action: decision.action, reply: decision.reply, claimToCheck: decision.claimToCheck },
+      { headers: { "cache-control": "no-store" } },
+    );
+  } catch (error) {
+    console.error("WhatsApp turn failed:", error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 300) : "unknown error");
+    return serviceApiError("TURN_FAILED", "The conversation reply could not be generated.", 502);
+  }
+}
