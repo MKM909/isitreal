@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono, Instrument_Serif, Inter, Lora, Poppins } from "next/font/google";
 import "./globals.css";
+import { SiteNavGate } from "@/components/SiteNavGate";
 import { Navigation } from "../components/Navigation";
 import { siteConfig } from "../lib/site-config";
 import Script from "next/script";
@@ -102,7 +103,9 @@ export default function RootLayout({
         </Script>
       </head>
       <body className="min-h-full flex flex-col bg-white text-slate-900">
-        <Navigation />
+        <SiteNavGate>
+          <Navigation />
+        </SiteNavGate>
         <main className="flex-1 flex flex-col">{children}</main>
       </body>
     </html>
