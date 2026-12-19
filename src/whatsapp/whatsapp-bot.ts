@@ -7,7 +7,7 @@ import { loadEnvConfig } from "@next/env";
 import pino from "pino";
 
 import type { InvestigationResponse } from "@/agent/contracts";
-import { collectHttpUrls, formatInvestigationReply, parseWhatsAppMessageContent } from "./message-utils";
+import { collectHttpUrls, findAudioMessage, formatInvestigationReply, parseWhatsAppMessageContent } from "./message-utils";
 import { waitForConnectionClose } from "./connection-lifecycle";
 import { createProgressMessageSelector, INITIAL_INVESTIGATION_ACKNOWLEDGEMENT } from "./progress-messages";
 import { createWhatsAppQrPage, createWhatsAppQrStatusPage } from "./qr-html";
@@ -229,14 +229,16 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       const quoted = context.quotedMessage ? parseWhatsAppMessageContent(context.quotedMessage).text : null;
       const asked = stripBotMentions(own, botIds);
       const ownIsImage = parseWhatsAppMessageContent(message.message).isImage;
+      // A voice note can't carry an @mention, so in groups it is checked when someone quotes it and tags the bot.
+      const quotedAudio = context.quotedMessage && findAudioMessage(context.quotedMessage) ? { key: { ...message.key, id: undefined }, message: context.quotedMessage } as WAMessage : undefined;
       const quotedIsImage = Boolean(context.quotedMessage && parseWhatsAppMessageContent(context.quotedMessage).isImage);
       const text = quoted && !isBotAddressedQuote(context, botIds)
         ? `${asked || "Is this real?"}\n\nThe message they are asking about:\n"${quoted.slice(0, 3_000)}"`
-        : asked || (ownIsImage || quotedIsImage ? "Is this real?" : "Hi");
+        : asked || (ownIsImage || quotedIsImage || quotedAudio ? "Is this real?" : "Hi");
       const image = ownIsImage ? message
         : quotedIsImage ? { key: { ...message.key, id: undefined }, message: context.quotedMessage } as WAMessage
         : undefined;
-      void processDirectMessage(socket, jid, message, { sender, name: displayNameForModel(message.pushName), text, image })
+      void processDirectMessage(socket, jid, message, { sender, name: displayNameForModel(message.pushName), text, image, audio: quotedAudio })
         .catch(() => console.warn("A WhatsApp group mention could not be processed."));
       return;
     }
@@ -255,14 +257,31 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     return result.text ?? "";
   };
 
+  /** Downloads a WhatsApp voice note and returns what was said ("" if nothing). */
+  const transcribeVoiceNote = async (socket: WASocket, audioMessage: WAMessage): Promise<string> => {
+    const info = findAudioMessage(audioMessage.message);
+    if (info && info.seconds > 600) throw new Error("too long");
+    const bytes = await downloadMediaMessage(audioMessage, "buffer", {}, {
+      logger: pino({ level: "silent" }),
+      reuploadRequest: socket.updateMediaMessage,
+    });
+    if (bytes.byteLength > 16 * 1024 * 1024) throw new Error("too long");
+    const result = await callServiceApi<{ text: string }>(apiUrl, apiToken, "/api/whatsapp/voice", {
+      audioBase64: bytes.toString("base64"),
+      mimeType: (info?.mimeType ?? "audio/ogg").slice(0, 80),
+    });
+    return result.text ?? "";
+  };
+
   const processDirectMessage = async (
     socket: WASocket,
     jid: string,
     message: WAMessage,
-    group?: { sender?: string; name: string; text: string; image?: WAMessage },
+    group?: { sender?: string; name: string; text: string; image?: WAMessage; audio?: WAMessage },
   ): Promise<void> => {
     const parsed = group ? { text: group.text, isImage: false } : parseWhatsAppMessageContent(message.message);
-    console.info(group ? "The bot was mentioned in a group." : `Received a direct WhatsApp message (${parsed.isImage ? "image" : parsed.text ? "text" : "unsupported content"}).`);
+    const ownAudio = group ? null : findAudioMessage(message.message);
+    console.info(group ? "The bot was mentioned in a group." : `Received a direct WhatsApp message (${parsed.isImage ? "image" : ownAudio ? "voice note" : parsed.text ? "text" : "unsupported content"}).`);
     // In a group every reply quotes the person's message and tags them.
     // Tagging is by WhatsApp id, so it works for unsaved numbers and any display name.
     // Every id this person is known by, so their group and DM memories connect.
@@ -275,7 +294,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         ? sendText(socket, jid, `${mentionTag(group.sender)} ${reply}`, message, [group.sender])
         : sendText(socket, jid, reply, message);
     const imageSource = group ? group.image : (parsed.isImage ? message : undefined);
-    if (!parsed.text && !imageSource) return;
+    const audioSource = group ? group.audio : (ownAudio ? message : undefined);
+    if (!parsed.text && !imageSource && !audioSource) return;
     let text = parsed.text ?? "";
     let checkStarted = false;
     const finishExchange = (startedAt: number) => {
@@ -379,6 +399,24 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               return;
             }
             text = [text, screenshotText ? `[Text read from the screenshot they sent]\n${screenshotText}` : ""].filter(Boolean).join("\n\n").slice(0, 8_000);
+          }
+          if (audioSource) {
+            // Voice note: transcribe it (Groq Whisper, like the Forge harness's dictation), then
+            // handle it like a typed message. In a group, it is the quoted note being asked about.
+            const transcript = await transcribeVoiceNote(socket, audioSource).catch((error: unknown) => error instanceof Error ? error : new Error("failed"));
+            if (transcript instanceof Error) {
+              await say(transcript.message === "too long"
+                ? "That voice note is a bit too long for me. Could you send a shorter one, or type it out?"
+                : "Sorry, I couldn't make out that voice note. Could you send it again, or type it out?");
+              return;
+            }
+            if (!transcript) {
+              await say("I couldn't hear any words in that voice note. Could you try again, or type it?");
+              return;
+            }
+            text = group
+              ? `${text}\n\nThe voice note they are asking about says:\n"${transcript.slice(0, 3_000)}"`.slice(0, 8_000)
+              : `[Voice note they sent, transcribed]\n${transcript}`.slice(0, 8_000);
           }
           if (!group && FORGET_COMMAND.test(text)) {
             await callServiceApi(apiUrl, apiToken, "/api/whatsapp/forget", { chatId: jid });

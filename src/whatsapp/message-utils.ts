@@ -26,6 +26,27 @@ export function parseWhatsAppMessageContent(input: unknown): ParsedWhatsAppMessa
   return { text: null, isImage: Boolean(content.imageMessage) };
 }
 
+/** A voice note or audio file in the message (inside any wrapper), or null. */
+export function findAudioMessage(input: unknown): { mimeType: string; seconds: number; voiceNote: boolean } | null {
+  let content = asRecord(input);
+  for (let depth = 0; depth < 5; depth += 1) {
+    const audio = asRecord(content.audioMessage);
+    if (content.audioMessage) {
+      return {
+        mimeType: typeof audio.mimetype === "string" && /^audio\//i.test(audio.mimetype) ? audio.mimetype : "audio/ogg",
+        seconds: typeof audio.seconds === "number" ? audio.seconds : 0,
+        voiceNote: audio.ptt === true,
+      };
+    }
+    const wrapped = [content.ephemeralMessage, content.viewOnceMessage, content.viewOnceMessageV2, content.viewOnceMessageV2Extension]
+      .map((value) => asRecord(value).message)
+      .find((value) => value && typeof value === "object");
+    if (!wrapped) return null;
+    content = asRecord(wrapped);
+  }
+  return null;
+}
+
 export function collectHttpUrls(text: string): string[] {
   const matches = text.match(/https?:\/\/[^\s<>"']+/gi) ?? [];
   return [...new Set(matches.map((url) => url.replace(/[),.!?;:]+$/g, "")))].slice(0, 3);

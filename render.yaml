@@ -29,6 +29,8 @@ services:
         generateValue: true
       - key: DEEPSEEK_API_KEY
         sync: false
+      - key: GROQ_API_KEY
+        sync: false
       - key: NEXT_PUBLIC_SUPABASE_URL
         sync: false
       - key: NEXT_PUBLIC_SUPABASE_ANON_KEY
