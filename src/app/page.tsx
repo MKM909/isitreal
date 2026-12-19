@@ -229,6 +229,37 @@ export default function HomePage() {
         </div>
       </section>
 
+      {/* ── Closing Line ── */}
+      <section className="bg-[#f7f7f7] px-4 sm:px-6 lg:px-8 pt-14 sm:pt-20 pb-16 sm:pb-24">
+        <p
+          className="mx-auto max-w-4xl text-center text-3xl sm:text-4xl lg:text-5xl leading-[1.2] tracking-tight text-black text-balance"
+          style={{ fontFamily: "var(--font-lora), Georgia, serif" }}
+        >
+          Now your mom won&apos;t have to send you another{" "}
+          <span className="relative inline-block text-[#00965e]">
+            fake ₦50,000 link
+            <svg
+              className="absolute pointer-events-none overflow-visible"
+              style={{ left: "-2%", bottom: "-0.12em", width: "104%", height: "0.28em" }}
+              viewBox="0 0 200 12"
+              fill="none"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M 0 6 C 3 1,9 1,12.5 6 C 16 11,22 11,25 6 C 28 1,34 1,37.5 6 C 41 11,47 11,50 6 C 53 1,59 1,62.5 6 C 66 11,72 11,75 6 C 78 1,84 1,87.5 6 C 91 11,97 11,100 6 C 103 1,109 1,112.5 6 C 116 11,122 11,125 6 C 128 1,134 1,137.5 6 C 141 11,147 11,150 6 C 153 1,159 1,162.5 6 C 166 11,172 11,175 6 C 178 1,184 1,187.5 6 C 191 11,197 11,200 6"
+                stroke="#00e676"
+                strokeWidth="4.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </span>{" "}
+          that the FG is &ldquo;sharing&rdquo;{" "}
+          <span role="img" aria-label="crying face">😭</span>
+        </p>
+      </section>
+
       {/* ── Footer ── */}
       <footer className="mt-auto bg-[#f7f7f7] pt-0 pb-10 text-xs text-neutral-500">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
