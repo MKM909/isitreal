@@ -117,12 +117,12 @@ export function AvaFeatures() {
 
         <div className="mt-12 grid gap-4 sm:mt-16 md:grid-cols-3 md:gap-5">
           {FEATURES.map((feature) => (
-            <article key={feature.title} className="flex flex-col items-center rounded-3xl bg-gradient-to-b from-[#eaedf2] to-[#f2f3f6] px-6 pb-10 pt-10">
-              <div className={`flex h-[160px] w-[216px] items-center justify-center ${feature.bare ? "" : "rounded-2xl bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)]"}`} aria-hidden>
+            <article key={feature.title} className="flex flex-col items-center rounded-2xl bg-gradient-to-b from-[#eaeef3] to-[#f3f5f8] px-6 pb-10 pt-10">
+              <div className={`flex h-[160px] w-[216px] items-center justify-center ${feature.bare ? "" : "rounded-xl bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)]"}`} aria-hidden>
                 {feature.tile}
               </div>
-              <h3 className="mt-9 text-2xl text-black" style={serif}>{feature.title}</h3>
-              <p className="mt-3 text-[15px] leading-relaxed text-neutral-600" style={sans}>
+              <h3 className="mt-8 text-[22px] text-[#393737]" style={serif}>{feature.title}</h3>
+              <p className="mt-2 text-[15px] leading-6 text-[#6c6b6b]" style={sans}>
                 {feature.lines[0]}
                 <br />
                 {feature.lines[1]}
