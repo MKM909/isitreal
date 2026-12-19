@@ -6,6 +6,8 @@ import { deleteCase, markFamilyAlertRead, removeTrustedContact, revokeTrustedCon
 import { InvestigationComposer } from "@/components/portal/InvestigationComposer";
 import { ProductQuestionBox } from "@/components/portal/ProductQuestionBox";
 import { TrustedContactInvitationForm } from "@/components/portal/TrustedContactInvitationForm";
+import { WhatsAppLinkCard } from "@/components/portal/WhatsAppLinkCard";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { SupabaseMemoryStore } from "@/memory/supabase-store";
 import { normalizePresentationPreferences } from "@/agent/personalization";
@@ -53,6 +55,8 @@ export default async function PortalPage() {
   if (!user) redirect("/portal/sign-in");
   const store = new SupabaseMemoryStore(supabase);
 
+  const whatsappLinked = await createSupabaseAdminClient().from("whatsapp_identities").select("chat_hash", { count: "exact", head: true })
+    .eq("linked_user_id", user.id).then((result) => (result.count ?? 0) > 0, () => false);
   const [profileResponse, contactResponse, alertsResponse] = await Promise.all([
     supabase.from("profiles").select("display_name,language,region,explanation_detail,topics,community_opt_in,alert_preferences").eq("id", user.id).maybeSingle(),
     supabase.from("trusted_contacts").select("id,display_name,phone_e164,email,status,alert_high_risk,alert_reported_interactions,share_contact_email").eq("owner_user_id", user.id).order("created_at", { ascending: false }),
@@ -204,7 +208,11 @@ export default async function PortalPage() {
               </li>
             ))}
           </ul>
-          <p className="mt-4 rounded-xl bg-neutral-50 p-3 text-xs leading-5 text-neutral-600">Invitations are one-time links you send yourself. After acceptance, opted-in alerts appear in the contact’s portal. WhatsApp delivery will be added with the Baileys integration.</p>
+          <p className="mt-4 rounded-xl bg-neutral-50 p-3 text-xs leading-5 text-neutral-600">Invitations are one-time links you send yourself. After acceptance, opted-in alerts appear in the contact’s portal. They also cover your WhatsApp checks once you link WhatsApp below.</p>
+        </section>
+        <section className="rounded-3xl border border-neutral-200 p-5 sm:p-7" aria-labelledby="whatsapp-link-heading">
+          <h2 id="whatsapp-link-heading" className="text-2xl font-semibold tracking-tight text-black">WhatsApp</h2>
+          <WhatsAppLinkCard linked={whatsappLinked} whatsappNumber={process.env.NEXT_PUBLIC_WHATSAPP_NUMBER} />
         </section>
       </div>
     </div>

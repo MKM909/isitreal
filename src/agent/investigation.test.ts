@@ -8,6 +8,7 @@ test("does not ask investigators or synthesis to invent findings when every sour
   const purposes: string[] = [];
   const claim = "The Central Bank of Nigeria is giving every citizen a cash grant today.";
   const harness = createInvestigationHarness({
+  threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [] }),
     model: {
       async generateJson(request: ModelJsonRequest) {
         purposes.push(request.purpose);
@@ -34,6 +35,7 @@ test("uses Nigerian fact-check, agency, and newsroom searches for a grant claim"
   const queries: string[] = [];
   const claim = "The federal government is giving every citizen a grant tomorrow.";
   const harness = createInvestigationHarness({
+  threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [] }),
     model: {
       async generateJson(request: ModelJsonRequest) {
         if (request.purpose === "extract_claims") return { claims: [claim] };
@@ -115,6 +117,7 @@ test("uses Nigerian fact-check, agency, and newsroom searches for a grant claim"
 test("runs claim and official-source investigators, then caps an unsupported verdict", async () => {
   const purposes: string[] = [];
   const harness = createInvestigationHarness({
+  threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [] }),
     model: {
       async generateJson(request: ModelJsonRequest) {
         purposes.push(request.purpose);
@@ -208,6 +211,7 @@ test("reports link redirects and sensitive-data phishing indicators in the final
   const finalUrl = "https://claim-grant.example/verify";
   const claim = "This link gives every citizen a government grant.";
   const harness = createInvestigationHarness({
+  threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [] }),
     model: {
       async generateJson(request: ModelJsonRequest) {
         if (request.purpose === "extract_claims") return { claims: [claim] };
@@ -312,6 +316,7 @@ test("does not let one claim borrow another claim's sources", async () => {
   const claimA = "The first bridge opened in 2024.";
   const claimB = "The second bridge opened in 2025.";
   const harness = createInvestigationHarness({
+  threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [] }),
     model: {
       async generateJson(request: ModelJsonRequest) {
         if (request.purpose === "extract_claims") return { claims: [claimA, claimB] };
@@ -370,6 +375,7 @@ test("does not let one claim borrow another claim's sources", async () => {
 test("asks for a claim or link instead of investigating a non-factual message", async () => {
   const purposes: string[] = [];
   const harness = createInvestigationHarness({
+  threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [] }),
     model: {
       async generateJson(request: ModelJsonRequest) {
         purposes.push(request.purpose);
@@ -391,6 +397,7 @@ test("asks for a claim or link instead of investigating a non-factual message", 
 test("does not pass through a model's assurance that a checked link is safe to click", async () => {
   const url = "https://example.org/offer";
   const harness = createInvestigationHarness({
+  threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [] }),
     model: {
       async generateJson(request: ModelJsonRequest) {
         if (request.purpose === "extract_claims") return { claims: [] };
@@ -452,6 +459,7 @@ test("stops after claim extraction is cancelled instead of falling back into res
   const controller = new AbortController();
   const searched: string[] = [];
   const harness = createInvestigationHarness({
+  threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [] }),
     model: {
       async generateJson() {
         controller.abort(new Error("Investigation cancelled."));
@@ -476,6 +484,7 @@ test("requires reputation evidence to name the link host before returning malici
   const unrelatedUrl = "https://lookalike.example/login";
   const reputationUrl = "https://urlhaus.abuse.ch/host/known-malicious.example/";
   const harness = createInvestigationHarness({
+  threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [] }),
     model: {
       async generateJson(request: ModelJsonRequest) {
         if (request.purpose === "extract_claims") return { claims: [] };

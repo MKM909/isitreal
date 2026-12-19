@@ -47,6 +47,11 @@ export async function POST(request: Request): Promise<Response> {
     after(() => Promise.all([
       memory.addTurns(decision.action === "reply" ? [{ role: "user", text }, { role: "assistant", text: decision.reply }] : [{ role: "user", text }]),
       memory.remember(decision.remember),
+      // The person told the bot in their own private chat that they clicked, paid, etc.:
+      // alert their trusted contacts about that, as the portal does (only if both sides opted in).
+      !chatId.endsWith("@g.us") && decision.reported !== "none"
+        ? memory.latestCase().then((latest) => latest ? memory.notifyFamily(decision.reported, latest, false) : 0)
+        : Promise.resolve(0),
     ]).then(() => undefined, (error: unknown) => console.error("WhatsApp turn save failed:", error instanceof Error ? error.message : "unknown")));
     return Response.json(
       { action: decision.action, reply: decision.reply, claimToCheck: decision.claimToCheck },

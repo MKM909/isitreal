@@ -100,3 +100,31 @@ export async function deleteCase(formData: FormData): Promise<void> {
   revalidatePath("/portal");
   redirect("/portal");
 }
+
+/** Issues a one-time 6-digit code (10 minutes) that links the person's WhatsApp chat with the bot to this account. */
+export async function createWhatsAppLinkCode(): Promise<{ code: string } | { error: string }> {
+  const supabase = await createSupabaseServerClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { error: "Sign in first." };
+  const { randomInt } = await import("node:crypto");
+  const { createSupabaseAdminClient } = await import("@/lib/supabase/admin");
+  const { linkCodeHash } = await import("@/memory/whatsapp-memory");
+  const admin = createSupabaseAdminClient();
+  await admin.from("whatsapp_link_codes").delete().eq("user_id", user.id);
+  const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+  const { error } = await admin.from("whatsapp_link_codes").insert({
+    code_hash: linkCodeHash(code),
+    user_id: user.id,
+    expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+  });
+  return error ? { error: "A code could not be created. Try again shortly." } : { code };
+}
+
+export async function unlinkWhatsApp(): Promise<void> {
+  const supabase = await createSupabaseServerClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) redirect("/portal/sign-in");
+  const { createSupabaseAdminClient } = await import("@/lib/supabase/admin");
+  await createSupabaseAdminClient().from("whatsapp_identities").update({ linked_user_id: null }).eq("linked_user_id", user.id);
+  revalidatePath("/portal");
+}

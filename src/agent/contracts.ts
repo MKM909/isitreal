@@ -55,6 +55,8 @@ export interface InvestigatorResult {
   redirects?: string[];
   evidence: string[];
   recommendedNextChecks: string[];
+  /** Independent threat checks for a link (threat lists, domain age, impersonation). */
+  threatIntel?: { blocklisted: boolean; cleanChecks: string[] };
 }
 
 export interface InvestigationProgressEvent {
@@ -93,6 +95,8 @@ export interface LinkAssessment {
   evidenceSourceIds: string[];
   redirects: string[];
   limitations: string[];
+  /** Independent checks that ran and found nothing, in plain words. */
+  cleanChecks?: string[];
 }
 
 export interface InvestigationResponse {

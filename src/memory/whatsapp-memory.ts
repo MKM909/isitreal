@@ -3,12 +3,28 @@ import "server-only";
 import { createHash } from "node:crypto";
 
 import type { InvestigationResponse } from "@/agent/contracts";
+import { notifyTrustedContacts, type ReportedAction } from "@/agent/trusted-contact-alerts";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { ConversationContext } from "@/whatsapp/conversation";
 import { EmbeddingClient } from "./embeddings";
 import { SupabaseMemoryStore } from "./supabase-store";
 
 type AdminClient = ReturnType<typeof createSupabaseAdminClient>;
+
+/** The portal account a WhatsApp chat is linked to, if any. */
+export interface LinkedAccount {
+  userId: string;
+  email?: string;
+  displayName: string;
+  language: string;
+  region: string;
+  explanationDetail: string;
+  topics: string[];
+}
+
+export function linkCodeHash(code: string): string {
+  return createHash("sha256").update(`isitreal:whatsapp-link:${code.trim()}`).digest("hex");
+}
 
 /** Long-term memory for one WhatsApp chat, stored in the graph memory tables under its own private scope. */
 export class WhatsAppChatMemory {
@@ -18,7 +34,11 @@ export class WhatsAppChatMemory {
     readonly scopeId: string,
     private readonly store: SupabaseMemoryStore,
     private readonly embeddings: EmbeddingClient,
+    readonly account: LinkedAccount | null,
   ) {}
+
+  /** Who owns this chat's checks: the linked portal account, or the chat's own identity. */
+  private get caseOwnerId(): string { return this.account?.userId ?? this.userId; }
 
   static chatHash(chatId: string): string {
     return createHash("sha256").update(`isitreal:whatsapp:${chatId}`).digest("hex");
@@ -64,7 +84,7 @@ export class WhatsAppChatMemory {
     }
     const store = new SupabaseMemoryStore(db as never);
     const scopeId = await store.getPersonalScopeId(userId);
-    return new WhatsAppChatMemory(db, userId, scopeId, store, new EmbeddingClient());
+    return new WhatsAppChatMemory(db, userId, scopeId, store, new EmbeddingClient(), await loadLinkedAccount(db, userId));
   }
 
   async loadContext(message: string): Promise<ConversationContext> {
@@ -85,14 +105,21 @@ export class WhatsAppChatMemory {
 
     const caseIds = [...new Set(related.map((item) => item.caseId).filter((id): id is string => Boolean(id)))];
     const recentCases = await this.db.from("investigation_cases").select("id,original_submission,response,created_at")
-      .eq("owner_user_id", this.userId).order("created_at", { ascending: false }).limit(3);
+      .in("owner_user_id", [...new Set([this.userId, this.caseOwnerId])]).order("created_at", { ascending: false }).limit(3);
     const relatedCases = caseIds.length
-      ? await this.db.from("investigation_cases").select("id,original_submission,response,created_at").eq("owner_user_id", this.userId).in("id", caseIds.slice(0, 4))
+      ? await this.db.from("investigation_cases").select("id,original_submission,response,created_at").in("owner_user_id", [...new Set([this.userId, this.caseOwnerId])]).in("id", caseIds.slice(0, 4))
       : { data: [] as Array<Record<string, unknown>>, error: null };
     const caseRows = new Map<string, Record<string, unknown>>();
     for (const row of [...(relatedCases.data ?? []), ...(recentCases.data ?? []).reverse()]) caseRows.set(String(row.id), row);
 
     return {
+      profile: this.account ? {
+        name: this.account.displayName,
+        language: this.account.language,
+        region: this.account.region,
+        detail: this.account.explanationDetail,
+        topics: this.account.topics,
+      } : undefined,
       groupNotes: (groupNotes.data ?? []).reverse().map((row) => `[${String(row.created_at).slice(0, 16).replace("T", " ")}] ${String(row.content)}`),
       facts: (factsResult.data ?? []).map((row) => String(row.content)),
       turns: (turnsResult.data ?? []).reverse().map((row) => ({
@@ -107,8 +134,9 @@ export class WhatsAppChatMemory {
           submission: String(row.original_submission ?? "").slice(0, 2_000),
           summary: response?.summary ?? "",
           claims: (response?.claims ?? []).slice(0, 3).map((claim) => ({ claim: claim.claim, finding: claim.finding, explanation: claim.explanation })),
-          links: (response?.links ?? []).slice(0, 3).map((link) => ({ url: link.url, risk: link.risk, summary: link.summary })),
+          links: (response?.links ?? []).slice(0, 3).map((link) => ({ url: link.url, risk: link.risk, summary: link.summary, cleanChecks: link.cleanChecks ?? [] })),
           advice: (response?.advice ?? []).slice(0, 4),
+          sources: (response?.sources ?? []).slice(0, 4).map((source) => ({ title: source.title || source.domain || source.url, url: source.url })),
         };
       }),
     };
@@ -167,7 +195,41 @@ export class WhatsAppChatMemory {
   }
 
   async saveInvestigation(submission: string, urls: string[], response: InvestigationResponse): Promise<void> {
-    await this.store.saveInvestigation(this.userId, { text: submission, urls, language: "English", region: "Nigeria" }, response, "whatsapp");
+    await this.store.saveInvestigation(this.caseOwnerId, {
+      text: submission,
+      urls,
+      language: this.account?.language || "English",
+      region: this.account?.region || "Nigeria",
+    }, response, "whatsapp");
+  }
+
+  /**
+   * Trusted-contact alerts for a linked account, following the portal rules: only alert types the
+   * person enabled and each contact accepted; summaries only, never the original message.
+   */
+  async notifyFamily(action: ReportedAction, result: InvestigationResponse, includeHighRiskFinding = true): Promise<number> {
+    if (!this.account) return 0;
+    return notifyTrustedContacts(this.db, this.account.userId, this.account.email, action, result, { includeHighRiskFinding });
+  }
+
+  /** The most recent finished check in this chat, for follow-ups such as "I clicked it". */
+  async latestCase(): Promise<InvestigationResponse | null> {
+    const { data } = await this.db.from("investigation_cases").select("response")
+      .in("owner_user_id", [...new Set([this.userId, this.caseOwnerId])])
+      .not("response", "is", null).order("created_at", { ascending: false }).limit(1).maybeSingle();
+    return (data?.response as InvestigationResponse | undefined) ?? null;
+  }
+
+  /** Links this chat to the portal account that created `code`. Returns that account's name, or null. */
+  async linkWithCode(code: string): Promise<string | null> {
+    const { data: row } = await this.db.from("whatsapp_link_codes").select("user_id,expires_at")
+      .eq("code_hash", linkCodeHash(code)).maybeSingle();
+    if (!row || Date.parse(String(row.expires_at)) < Date.now()) return null;
+    await this.db.from("whatsapp_link_codes").delete().eq("code_hash", linkCodeHash(code));
+    const { error } = await this.db.from("whatsapp_identities").update({ linked_user_id: row.user_id }).eq("user_id", this.userId);
+    if (error) throw new Error("The account link could not be saved.");
+    const account = await loadLinkedAccount(this.db, this.userId);
+    return account?.displayName || "your account";
   }
 
   /** Deletes the chat's identity; every case, node and edge cascades with the Auth user. */
@@ -190,4 +252,23 @@ async function findAlias(db: AdminClient, hashes: string[]): Promise<string | nu
   const { data, error } = await db.from("whatsapp_identity_aliases").select("user_id").in("alias_hash", hashes).limit(1).maybeSingle();
   if (error) return null;
   return data?.user_id ? String(data.user_id) : null;
+}
+
+async function loadLinkedAccount(db: AdminClient, chatUserId: string): Promise<LinkedAccount | null> {
+  const { data: identity, error } = await db.from("whatsapp_identities").select("linked_user_id").eq("user_id", chatUserId).maybeSingle();
+  if (error || !identity?.linked_user_id) return null; // no link, or the link migration isn't applied yet
+  const accountId = String(identity.linked_user_id);
+  const [{ data: profile }, { data: user }] = await Promise.all([
+    db.from("profiles").select("display_name,language,region,explanation_detail,topics").eq("id", accountId).maybeSingle(),
+    db.auth.admin.getUserById(accountId),
+  ]);
+  return {
+    userId: accountId,
+    email: user?.user?.email ?? undefined,
+    displayName: String(profile?.display_name ?? "").trim(),
+    language: String(profile?.language ?? "English"),
+    region: String(profile?.region ?? "Nigeria"),
+    explanationDetail: String(profile?.explanation_detail ?? ""),
+    topics: Array.isArray(profile?.topics) ? (profile!.topics as string[]).slice(0, 8) : [],
+  };
 }

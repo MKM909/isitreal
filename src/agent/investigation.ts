@@ -23,6 +23,7 @@ import {
 } from "./source-registry";
 import { SafeWebFetcher, getUrlIndicators, type FetchedPage } from "./web-fetch";
 import { WebSearchService, type WebSearchHit } from "./web-search";
+import { checkThreatIntel, type ThreatIntelResult } from "./threat-intel";
 import { normalizePresentationPreferences, normalizeRegion } from "./personalization";
 
 export const INVESTIGATOR_GOALS = [
@@ -44,6 +45,8 @@ export interface InvestigationDependencies {
   model: ModelGateway;
   search: Pick<WebSearchService, "search">;
   fetcher: Pick<SafeWebFetcher, "fetch">;
+  /** Injected in tests; defaults to live threat checks. */
+  threatIntel?: typeof checkThreatIntel;
   id?: () => string;
   now?: () => Date;
 }
@@ -316,7 +319,10 @@ export function createInvestigationHarness(dependencies: InvestigationDependenci
           const entry = evidence.find((item) => item.source.id === id);
           return entry?.source.sourceType === "reputation" && sourceReferencesTargetHost(entry.source, url, entry.content);
         });
-        if (risk === "malicious" && !hasReputationCitation) risk = "suspicious";
+        const blocklisted = Boolean(linkInvestigator?.threatIntel?.blocklisted);
+        if (risk === "malicious" && !hasReputationCitation && !blocklisted) risk = "suspicious";
+        if (blocklisted) risk = "malicious";
+        if (risk === "not_checked" && indicators.length > 0) risk = "suspicious";
         if (risk === "no_known_warning_signs" && !fetched && !hasReputationCitation) risk = "not_checked";
         const sensitiveDataRequest = indicators.some((indicator) => /sensitive identity|banking|sign-in information/i.test(indicator));
         if (sensitiveDataRequest && risk !== "malicious") risk = "suspicious";
@@ -337,6 +343,7 @@ export function createInvestigationHarness(dependencies: InvestigationDependenci
           indicators,
           evidenceSourceIds: citedSourceIds,
           redirects: linkInvestigator?.redirects ?? [],
+          cleanChecks: risk === "no_known_warning_signs" ? linkInvestigator?.threatIntel?.cleanChecks ?? [] : [],
           limitations: uniqueStrings([
             ...(candidate?.limitations ?? []).filter((limitation) => !containsLinkSafetyLanguage(limitation)),
             "This check cannot rule out every threat and does not query every commercial threat-intelligence database.",
@@ -541,6 +548,8 @@ async function runLinkRiskInvestigator(args: InvestigatorArgs & { url: string })
   const indicators = getUrlIndicators(url);
   let fetchedPage: FetchedPage | undefined;
   let fetchFailure: string | undefined;
+  const intelTask: Promise<ThreatIntelResult> = (dependencies.threatIntel ?? checkThreatIntel)(url, { signal })
+    .catch(() => ({ blocklisted: false, warnings: [], cleanChecks: [] }));
   try {
     fetchedPage = await dependencies.fetcher.fetch(url, signal);
     const source = store.addFetchedPage(fetchedPage);
@@ -553,6 +562,11 @@ async function runLinkRiskInvestigator(args: InvestigatorArgs & { url: string })
       indicators.push("The server-side fetcher blocked this destination for safety.");
     }
   }
+
+  const intel = await intelTask;
+  throwIfAborted(signal);
+  indicators.push(...intel.warnings);
+  const threatIntel = { blocklisted: intel.blocklisted, cleanChecks: intel.cleanChecks };
 
   let domain = "";
   try { domain = new URL(url).hostname; } catch { /* Keep the malformed link as not checked. */ }
@@ -577,6 +591,7 @@ async function runLinkRiskInvestigator(args: InvestigatorArgs & { url: string })
       ...failedInvestigator("link-risk-investigator", now(), fetchFailure ?? "No destination or reputation evidence was available."),
       targetUrl: url,
       linkRisk: "not_checked",
+      threatIntel,
       recommendedNextChecks: ["Open the link only after checking its exact domain independently."],
     };
   }
@@ -598,6 +613,7 @@ async function runLinkRiskInvestigator(args: InvestigatorArgs & { url: string })
           indicators: fetchedPage.indicators,
         } : { error: fetchFailure },
         urlIndicators: uniqueStrings(indicators),
+        threatChecks: { onThreatList: intel.blocklisted, cleanChecks: intel.cleanChecks },
         evidence: evidence.map((entry) => ({ ...entry.source, content: entry.content.slice(0, 3_000) })),
       }),
     });
@@ -614,9 +630,11 @@ async function runLinkRiskInvestigator(args: InvestigatorArgs & { url: string })
       const entry = evidence.find((item) => item.source.id === id);
       return entry?.source.sourceType === "reputation" && sourceReferencesTargetHost(entry.source, url, entry.content);
     });
-    if (risk === "malicious" && !hasReputationCitation) risk = "suspicious";
+    if (risk === "malicious" && !hasReputationCitation && !intel.blocklisted) risk = "suspicious";
+    if (intel.blocklisted) risk = "malicious";
     return {
       investigator: "link-risk-investigator",
+      threatIntel,
       targetUrl: url,
       status: "complete",
       summary: summarizeLinkRisk(risk, finalIndicators, Boolean(fetchedPage)),
@@ -882,7 +900,10 @@ function buildFallbackResponse(args: {
       return entry?.source.sourceType === "reputation" && sourceReferencesTargetHost(entry.source, url, entry.content);
     });
     let risk = specialist?.linkRisk ?? (page ? "no_known_warning_signs" : "not_checked");
-    if (risk === "malicious" && !hasReputationCitation) risk = "suspicious";
+    const blocklisted = Boolean(specialist?.threatIntel?.blocklisted);
+    if (risk === "malicious" && !hasReputationCitation && !blocklisted) risk = "suspicious";
+    if (blocklisted) risk = "malicious";
+    if (risk === "not_checked" && indicators.length > 0) risk = "suspicious";
     if (risk === "no_known_warning_signs" && !page && !hasReputationCitation) risk = "not_checked";
     if (sensitiveDataRequest && risk !== "malicious") risk = "suspicious";
     return {
@@ -898,6 +919,7 @@ function buildFallbackResponse(args: {
       indicators,
       evidenceSourceIds: citedSourceIds,
       redirects: specialist?.redirects ?? [],
+      cleanChecks: risk === "no_known_warning_signs" ? specialist?.threatIntel?.cleanChecks ?? [] : [],
       limitations: ["This check cannot rule out every threat or confirm that a destination has no risk."],
     } satisfies LinkAssessment;
   });

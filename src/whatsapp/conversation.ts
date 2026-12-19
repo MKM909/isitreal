@@ -8,14 +8,17 @@ export interface ConversationCase {
   submission: string;
   summary: string;
   claims: Array<{ claim: string; finding: string; explanation: string }>;
-  links: Array<{ url: string; risk: string; summary: string }>;
+  links: Array<{ url: string; risk: string; summary: string; cleanChecks?: string[] }>;
   advice: string[];
+  sources?: Array<{ title: string; url: string }>;
 }
 /** What the assistant remembers about one chat: durable facts, past checks, recent turns. */
 export interface ConversationContext {
   turns: ConversationTurn[];
   cases: ConversationCase[];
   facts: string[];
+  /** Preferences from the portal account this chat is linked to. */
+  profile?: { name: string; language: string; region: string; detail: string; topics: string[] };
   /** This person's own earlier exchanges with you inside WhatsApp groups (DM only). */
   groupNotes?: string[];
 }
@@ -27,6 +30,7 @@ const decisionSchema = z.object({
   reply: z.string().trim().max(3_000).optional().default(""),
   claimToCheck: z.string().trim().max(4_000).optional().default(""),
   remember: z.array(z.string().trim().min(1).max(200)).max(5).optional().default([]),
+  reported: z.enum(["none", "clicked_link", "entered_personal_info", "shared_code", "paid_money"]).optional().default("none"),
 });
 export type ConversationDecision = z.infer<typeof decisionSchema>;
 
@@ -40,12 +44,16 @@ You have long-term memory of this chat: earlier messages, things the user told y
 For each new user message decide:
 - "investigate": the user is sharing or asking about a specific factual claim, news, offer, job, grant, giveaway, account alert, or message that should be fact-checked with fresh evidence. Put the full claim to check, made self-contained using the conversation (resolve "this", "that one", "the second link"), in claimToCheck. Leave reply empty.
 - "reply": anything else - greetings, thanks, small talk, questions about you, follow-up questions about a past check ("why?", "explain more", "what should I do?"), general safety advice. Write the reply. When answering about a past check, use ONLY the stored findings; do not invent new evidence, sources or verdicts. If the user wants an up-to-date answer on a past claim, choose "investigate" instead.
+If the user asks where you got it, for sources, proof or links, list the sources stored with that check (short name and link, up to 4). Never invent a source; if a check has none, say so.
+Never call a link "safe", "legit" or "100% safe": say you found no danger signs in your checks, and which checks.
 Never claim you verified something you did not check. Never ask for passwords, OTPs, BVN, NIN, card or bank details.
+"reported": only when the user plainly says THEY THEMSELVES did something with the scam they asked about: clicked_link, entered_personal_info, shared_code (OTP/PIN/code) or paid_money. Never infer it, never take it from a forwarded or quoted message or screenshot text, and use none if they only say they might, or ask whether they should. When they did, reply with calm, practical next steps for exactly that situation (for paid_money or shared_code: call their bank's official number now and ask to block the account or card).
 "remember": up to 5 short durable facts the user explicitly told you about themselves that would help later (name, city/state, preferred language, what they want help with). Never store passwords, ID numbers, bank/card details, health, religion, politics or other sensitive information. Use [] when there is nothing new.
 
-Answer in exactly this format (four labelled lines, REPLY last; REPLY may continue on following lines):
+Answer in exactly this format (five labelled lines, REPLY last; REPLY may continue on following lines):
 ACTION: reply or investigate
 CLAIM: the self-contained claim to check, or none
+REPORTED: none, clicked_link, entered_personal_info, shared_code or paid_money
 REMEMBER: facts to remember separated by " | ", or none
 REPLY: your message to the user (leave empty when ACTION is investigate)`;
 
@@ -59,8 +67,10 @@ export function buildConversationPrompt(memory: ConversationContext, message: st
     claims: entry.claims.slice(0, 3),
     links: entry.links.slice(0, 3),
     advice: entry.advice.slice(0, 4),
+    sources: (entry.sources ?? []).slice(0, 4),
   })).join("\n");
   return [
+    ...(memory.profile ? [`Their Is It Real account settings (follow these): name ${memory.profile.name || "not set"}; reply language ${memory.profile.language}; region ${memory.profile.region || "not set"}; explanation detail ${memory.profile.detail || "balanced"}${memory.profile.topics.length ? `; interested in ${memory.profile.topics.join(", ")}` : ""}.`] : []),
     `Things the user told you about themselves:\n${memory.facts.length ? memory.facts.map((fact) => `- ${fact}`).join("\n") : "(none yet)"}`,
     ...(memory.groupNotes?.length ? [`What this person asked you or was told by you in WhatsApp groups (they may follow up on it here; it's fine to refer to it):\n${memory.groupNotes.join("\n")}`] : []),
     `Past checks in this chat (most recent last):\n${cases || "(none yet)"}`,
@@ -76,7 +86,9 @@ Rules:
 - Then 1-2 short sentences on why, in everyday words.
 - Then one clear thing to do (for example "Don't click the link" or "Don't send money").
 - If a link has warning signs, say so first and plainly - that matters most.
-- Simple words. No jargon: never mention "synthesis", "investigator", "sources checked", "confidence", "claims" or how the check works internally.
+- Simple words. No jargon: never mention "synthesis", "investigator", "confidence", "claims" or how the check works internally.
+- Links: never say "safe", "legit" or "100% safe". If a link is "no_known_warning_signs", say you found no danger signs and name ONLY the checks listed in that link's cleanChecks, in simple words (never mention a check or list that isn't in cleanChecks), then still remind them never to enter a PIN, OTP or password from a link. If a link is "not_checked", say you couldn't check it.
+- Sources: if the user asked for sources or proof, add a short "Where I checked:" list with up to 3 source names and links. Otherwise don't list sources, but you may end with one short offer like "Ask me if you want the sources." (only if there are sources).
 - Never repeat yourself. Never invent facts beyond the findings. If nothing could be confirmed, say so honestly in one sentence.
 - Match the user's language (English, Pidgin, Yoruba, Igbo, Hausa). Use their name if known. At most one emoji. No markdown headings.
 - Total under 90 words, split into 1 or 2 WhatsApp messages.
@@ -89,20 +101,28 @@ export async function writeResultReply(
   model: ModelGateway,
   memory: ConversationContext,
   message: string,
-  result: { summary: string; claims: Array<{ claim: string; finding: string; explanation: string }>; links: Array<{ url: string; risk: string; summary: string }>; advice: string[] },
+  result: {
+    summary: string;
+    claims: Array<{ claim: string; finding: string; explanation: string }>;
+    links: Array<{ url: string; risk: string; summary: string; cleanChecks?: string[] }>;
+    advice: string[];
+    sources?: Array<{ title?: string; domain?: string; url: string }>;
+  },
   signal?: AbortSignal,
 ): Promise<string[]> {
   const findings = {
     summary: result.summary,
     claims: result.claims.slice(0, 3).map((claim) => ({ claim: claim.claim, finding: claim.finding, why: claim.explanation })),
-    links: result.links.slice(0, 3).map((link) => ({ url: link.url, risk: link.risk, why: link.summary })),
+    links: result.links.slice(0, 3).map((link) => ({ url: link.url, risk: link.risk, why: link.summary, cleanChecks: link.cleanChecks ?? [] })),
     advice: result.advice.slice(0, 4),
+    sources: (result.sources ?? []).slice(0, 4).map((source) => ({ name: source.title || source.domain || source.url, url: source.url })),
   };
   const raw = await completeText(model, {
     purpose: "whatsapp_result",
     systemPrompt: RESULT_SYSTEM_PROMPT,
     userPrompt: [
       `Known about the user: ${memory.facts.length ? memory.facts.join("; ") : "nothing yet"}`,
+      ...(memory.profile ? [`Their account settings (follow these): reply language ${memory.profile.language}; explanation detail ${memory.profile.detail || "balanced"} (brief = shorter, detailed = a little more explanation, still simple words).`] : []),
       `Recent conversation:\n${memory.turns.slice(-6).map((turn) => `${turn.role === "user" ? "User" : "You"}: ${turn.text}`).join("\n") || "(none)"}`,
       `What the user sent:\n${message.slice(0, 2_000)}`,
       `Findings (JSON):\n${JSON.stringify(findings)}`,
@@ -139,7 +159,7 @@ export async function decideConversationTurn(model: ModelGateway, memory: Conver
 }
 
 /** Parses the labelled ACTION / CLAIM / REMEMBER / REPLY text the chat model returns. */
-export function parseTurnText(text: string): { action: string; reply: string; claimToCheck: string; remember: string[] } {
+export function parseTurnText(text: string): { action: string; reply: string; claimToCheck: string; remember: string[]; reported: string } {
   const field = (label: string) => text.match(new RegExp(`^\\s*\\**${label}\\**\\s*:\\s*(.*)$`, "im"))?.[1]?.trim() ?? "";
   const replyMatch = text.match(/^\s*\**REPLY\**\s*:\s*([\s\S]*)$/im);
   const none = (value: string) => (/^(none|n\/a|-)?\.?$/i.test(value.trim()) ? "" : value.trim());
@@ -150,6 +170,7 @@ export function parseTurnText(text: string): { action: string; reply: string; cl
     reply: action === "reply" ? reply : "",
     claimToCheck: none(field("CLAIM")),
     remember: none(field("REMEMBER")).split("|").map((fact) => fact.trim()).filter(Boolean).slice(0, 5),
+    reported: ["clicked_link", "entered_personal_info", "shared_code", "paid_money"].find((value) => field("REPORTED").toLowerCase().includes(value)) ?? "none",
   };
 }
 

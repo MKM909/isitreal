@@ -22,6 +22,7 @@ let activeFetches = 0;
 let maxActiveFetches = 0;
 
 const harness = createInvestigationHarness({
+  threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [] }),
   id: () => `stress-${String(++caseSequence).padStart(5, "0")}`,
   model: {
     async generateJson(request: ModelJsonRequest) {

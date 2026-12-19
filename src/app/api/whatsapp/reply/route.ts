@@ -41,7 +41,11 @@ export async function POST(request: Request): Promise<Response> {
     const context = await memory.loadContext(parsed.data.message);
     const messages = await writeResultReply(new DeepSeekClient({ timeoutMs: 30_000 }), context, parsed.data.message, result, request.signal);
     void memory.saveInvestigation(parsed.data.submission, parsed.data.urls, result)
-      .then(() => memory.addTurns([{ role: "assistant", text: messages.join("\n") }]))
+      .then(() => Promise.all([
+        memory.addTurns([{ role: "assistant", text: messages.join("\n") }]),
+        // High-risk result: alert trusted contacts of the linked account (summary only; both sides opted in).
+        parsed.data.chatId.endsWith("@g.us") ? 0 : memory.notifyFamily("none", result),
+      ]))
       .catch((error: unknown) => console.error("WhatsApp case save failed:", error instanceof Error ? error.message : "unknown"));
     return Response.json({ messages }, { headers: { "cache-control": "no-store" } });
   } catch (error) {

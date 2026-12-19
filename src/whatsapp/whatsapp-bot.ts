@@ -2,7 +2,7 @@ import { chmod, mkdir, rename, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { Boom } from "@hapi/boom";
-import makeWASocket, { DisconnectReason, fetchLatestWaWebVersion, useMultiFileAuthState, type WASocket, type WAMessage } from "@whiskeysockets/baileys";
+import makeWASocket, { DisconnectReason, downloadMediaMessage, fetchLatestWaWebVersion, useMultiFileAuthState, type WASocket, type WAMessage } from "@whiskeysockets/baileys";
 import { loadEnvConfig } from "@next/env";
 import pino from "pino";
 
@@ -220,10 +220,15 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       const own = parseWhatsAppMessageContent(message.message).text ?? "";
       const quoted = context.quotedMessage ? parseWhatsAppMessageContent(context.quotedMessage).text : null;
       const asked = stripBotMentions(own, botIds);
+      const ownIsImage = parseWhatsAppMessageContent(message.message).isImage;
+      const quotedIsImage = Boolean(context.quotedMessage && parseWhatsAppMessageContent(context.quotedMessage).isImage);
       const text = quoted && !isBotAddressedQuote(context, botIds)
         ? `${asked || "Is this real?"}\n\nThe message they are asking about:\n"${quoted.slice(0, 3_000)}"`
-        : asked || "Hi";
-      void processDirectMessage(socket, jid, message, { sender, name: displayNameForModel(message.pushName), text })
+        : asked || (ownIsImage || quotedIsImage ? "Is this real?" : "Hi");
+      const image = ownIsImage ? message
+        : quotedIsImage ? { key: { ...message.key, id: undefined }, message: context.quotedMessage } as WAMessage
+        : undefined;
+      void processDirectMessage(socket, jid, message, { sender, name: displayNameForModel(message.pushName), text, image })
         .catch(() => console.warn("A WhatsApp group mention could not be processed."));
       return;
     }
@@ -231,11 +236,22 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     reportStatus({ pendingMessages: scanQueue.size });
   };
 
+  /** Downloads a WhatsApp image and returns its visible text ("" if none). */
+  const readScreenshot = async (socket: WASocket, imageMessage: WAMessage): Promise<string> => {
+    const bytes = await downloadMediaMessage(imageMessage, "buffer", {}, {
+      logger: pino({ level: "silent" }),
+      reuploadRequest: socket.updateMediaMessage,
+    });
+    if (bytes.byteLength > 4 * 1024 * 1024) throw new Error("Screenshot too large.");
+    const result = await callServiceApi<{ text: string }>(apiUrl, apiToken, "/api/whatsapp/screenshot", { imageBase64: bytes.toString("base64") });
+    return result.text ?? "";
+  };
+
   const processDirectMessage = async (
     socket: WASocket,
     jid: string,
     message: WAMessage,
-    group?: { sender?: string; name: string; text: string },
+    group?: { sender?: string; name: string; text: string; image?: WAMessage },
   ): Promise<void> => {
     const parsed = group ? { text: group.text, isImage: false } : parseWhatsAppMessageContent(message.message);
     console.info(group ? "The bot was mentioned in a group." : `Received a direct WhatsApp message (${parsed.isImage ? "image" : parsed.text ? "text" : "unsupported content"}).`);
@@ -250,14 +266,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       : group.sender
         ? sendText(socket, jid, `${mentionTag(group.sender)} ${reply}`, message, [group.sender])
         : sendText(socket, jid, reply, message);
-    if (!parsed.text) {
-      if (parsed.isImage) {
-        await say("I can check screenshots in the Is It Real portal right now. WhatsApp image download and OCR are not enabled in this local connection test.");
-        console.info("Sent WhatsApp screenshot guidance.");
-      }
-      return;
-    }
-
+    const imageSource = group ? group.image : (parsed.isImage ? message : undefined);
+    if (!parsed.text && !imageSource) return;
     if (queueDepth >= MAX_QUEUED_MESSAGES) {
       console.warn("WhatsApp inbox queue is full; incoming request left unprocessed.");
       return;
@@ -265,17 +275,40 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     queueDepth += 1;
     const chatTail = (chatTails.get(jid) ?? Promise.resolve())
       .then(async () => {
-        const text = parsed.text!;
         const startedAt = Date.now();
+        let text = parsed.text ?? "";
         // Show "typing…" straight away so the person knows the message landed.
         const showTyping = () => { void socket.sendPresenceUpdate("composing", jid).catch(() => undefined); };
         void socket.readMessages([message.key]).catch(() => undefined);
         showTyping();
         const typingTimer = setInterval(showTyping, 8_000);
         try {
+          if (imageSource) {
+            // Screenshot: read its text (same OCR as the portal), then treat it like a forwarded message.
+            const screenshotText = await readScreenshot(socket, imageSource).catch(() => null);
+            if (screenshotText === null) {
+              await say("I couldn't read that picture. Could you send a clearer screenshot, or type out what it says?");
+              return;
+            }
+            if (!screenshotText && !text) {
+              await say("I couldn't find any words in that picture. Could you tell me what you'd like me to check?");
+              return;
+            }
+            text = [text, screenshotText ? `[Text read from the screenshot they sent]\n${screenshotText}` : ""].filter(Boolean).join("\n\n").slice(0, 8_000);
+          }
           if (!group && FORGET_COMMAND.test(text)) {
             await callServiceApi(apiUrl, apiToken, "/api/whatsapp/forget", { chatId: jid });
             await say("Done. I've deleted everything I remembered about this chat.");
+            return;
+          }
+          const linkCode = !group && !imageSource ? text.match(/^\s*!?link\s*(\d{3})\s*-?\s*(\d{3})\s*$/i) : null;
+          if (linkCode) {
+            const linked = await callServiceApi<{ linked: boolean; name: string | null }>(
+              apiUrl, apiToken, "/api/whatsapp/link", { chatId: jid, aliases, code: `${linkCode[1]}${linkCode[2]}` },
+            ).catch(() => null);
+            await say(!linked ? "Sorry, I couldn't link your account just now. Please try again in a minute."
+              : linked.linked ? `Done${linked.name && linked.name !== "your account" ? `, ${linked.name}` : ""}! This chat is now linked to your Is It Real account. I'll use your settings, your checks will show in the portal, and your trusted contacts will get the alerts you chose.`
+              : "That code didn't work. It may have expired. Please get a new code from the Is It Real website and send it again.");
             return;
           }
           // Long-term memory lives in the Supabase graph store, behind the app's own API.
