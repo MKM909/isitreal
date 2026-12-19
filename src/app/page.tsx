@@ -24,7 +24,7 @@ function ConversationAvatar({ kind, className = "" }: { kind: "person" | "ava"; 
 
 export default function HomePage() {
   return (
-    <div className="landing-page-grain flex flex-col flex-1">
+    <div className="landing-page-grain flex flex-col flex-1 overflow-x-clip">
       {/* ── Hero Section ── */}
       <section className="hero-grain relative isolate flex flex-col items-center bg-[#f7f7f7] pt-16 pb-0 sm:pt-14">
         {/* Headline block */}

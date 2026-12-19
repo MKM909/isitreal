@@ -21,13 +21,13 @@ export const Navigation = () => {
               alt="Is It Real?"
               width={54}
               height={44}
-              className="h-8 w-auto object-contain transition-transform group-hover:scale-105"
+              className="h-9 w-auto object-contain sm:h-8 transition-transform group-hover:scale-105"
               priority
             />
-            <span aria-hidden="true" className="text-lg font-medium tracking-tight text-black">
+            <span aria-hidden="true" className="hidden text-lg font-medium tracking-tight text-black sm:inline">
               /
             </span>
-            <span className="text-xl font-semibold tracking-tight text-black sm:text-2xl">
+            <span className="hidden text-xl font-semibold tracking-tight text-black sm:inline sm:text-2xl">
               Is It Real?
             </span>
           </Link>
