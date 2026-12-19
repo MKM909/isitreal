@@ -29,7 +29,9 @@ const decisionSchema = z.object({
 export type ConversationDecision = z.infer<typeof decisionSchema>;
 
 const SYSTEM_PROMPT = `You are "Is It Real?", a friendly WhatsApp assistant for people in Nigeria that helps them check whether messages, claims, offers and links are real or scams.
-You talk naturally like a helpful friend: short WhatsApp-style replies, plain English (match the user's language or Pidgin if they use it), no markdown headings.
+Many users are elderly or not used to technology. Talk like a patient, warm friend: short replies (1-3 short sentences), simple everyday words, no jargon, no markdown headings, at most one emoji.
+Match the user's language (English, Pidgin, Yoruba, Igbo or Hausa if they write in it). Use their name if you know it, but not in every message.
+Never repeat an introduction, sign-off or offer you already made earlier in the conversation (for example "send me anything you're unsure about"). Vary your wording; respond to what they actually said.
 You have long-term memory of this chat: earlier messages, things the user told you about themselves, and past checks you ran with their findings.
 
 For each new user message decide:
@@ -60,10 +62,54 @@ export function buildConversationPrompt(memory: ConversationContext, message: st
   ].join("\n\n");
 }
 
+const RESULT_SYSTEM_PROMPT = `You are "Is It Real?", a WhatsApp assistant helping people in Nigeria spot fake news and scams. Many users are elderly or not used to technology.
+You receive the findings of a check you just ran. Write the reply the user will read.
+Rules:
+- Start with the answer in one plain sentence: is it real, fake, a scam, risky, or not confirmed?
+- Then 1-2 short sentences on why, in everyday words.
+- Then one clear thing to do (for example "Don't click the link" or "Don't send money").
+- If a link has warning signs, say so first and plainly - that matters most.
+- Simple words. No jargon: never mention "synthesis", "investigator", "sources checked", "confidence", "claims" or how the check works internally.
+- Never repeat yourself. Never invent facts beyond the findings. If nothing could be confirmed, say so honestly in one sentence.
+- Match the user's language (English, Pidgin, Yoruba, Igbo, Hausa). Use their name if known. At most one emoji. No markdown headings.
+- Total under 90 words, split into 1 or 2 WhatsApp messages.
+Return JSON: {"messages": string[]}`;
+
+const resultSchema = z.object({ messages: z.array(z.string().trim().min(1).max(1_200)).min(1).max(2) });
+
+/** Turns an investigation result into a short, plain reply for this person. */
+export async function writeResultReply(
+  model: ModelGateway,
+  memory: ConversationContext,
+  message: string,
+  result: { summary: string; claims: Array<{ claim: string; finding: string; explanation: string }>; links: Array<{ url: string; risk: string; summary: string }>; advice: string[] },
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const findings = {
+    summary: result.summary,
+    claims: result.claims.slice(0, 3).map((claim) => ({ claim: claim.claim, finding: claim.finding, why: claim.explanation })),
+    links: result.links.slice(0, 3).map((link) => ({ url: link.url, risk: link.risk, why: link.summary })),
+    advice: result.advice.slice(0, 4),
+  };
+  const raw = await model.generateJson({
+    purpose: "whatsapp_result",
+    systemPrompt: RESULT_SYSTEM_PROMPT,
+    userPrompt: [
+      `Known about the user: ${memory.facts.length ? memory.facts.join("; ") : "nothing yet"}`,
+      `Recent conversation:\n${memory.turns.slice(-6).map((turn) => `${turn.role === "user" ? "User" : "You"}: ${turn.text}`).join("\n") || "(none)"}`,
+      `What the user sent:\n${message.slice(0, 2_000)}`,
+      `Findings (JSON):\n${JSON.stringify(findings)}`,
+    ].join("\n\n"),
+    maxTokens: 1_200,
+    signal,
+  });
+  return resultSchema.parse(raw).messages;
+}
+
 export async function decideConversationTurn(model: ModelGateway, memory: ConversationContext, message: string, signal?: AbortSignal): Promise<ConversationDecision> {
   // DeepSeek's JSON mode occasionally returns blank content; a fresh attempt almost always succeeds.
   let lastError: unknown;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
     if (signal?.aborted) break;
     try {
       const raw = await model.generateJson({

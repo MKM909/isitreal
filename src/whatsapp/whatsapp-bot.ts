@@ -9,7 +9,7 @@ import pino from "pino";
 import type { InvestigationResponse } from "@/agent/contracts";
 import { collectHttpUrls, formatInvestigationReply, parseWhatsAppMessageContent } from "./message-utils";
 import { waitForConnectionClose } from "./connection-lifecycle";
-import { createProgressMessageSelector, INITIAL_INVESTIGATION_ACKNOWLEDGEMENT, instantGreetingReply } from "./progress-messages";
+import { createProgressMessageSelector, INITIAL_INVESTIGATION_ACKNOWLEDGEMENT } from "./progress-messages";
 import { createWhatsAppQrPage, createWhatsAppQrStatusPage } from "./qr-html";
 import qrcodeTerminal from "qrcode-terminal";
 import {
@@ -227,13 +227,6 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             await sendText(socket, jid, "Done. I've deleted everything I remembered about this chat.");
             return;
           }
-          const greeting = instantGreetingReply(text);
-          if (greeting) {
-            await sendText(socket, jid, greeting);
-            void callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, text, recordReply: greeting }).catch(() => undefined);
-            console.info("Sent an instant WhatsApp greeting.");
-            return;
-          }
           // Long-term memory lives in the Supabase graph store, behind the app's own API.
           let claimToCheck: string;
           const turn = await callServiceApi<{ action: "reply" | "investigate"; reply: string; claimToCheck: string }>(
@@ -266,17 +259,17 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             void sendText(socket, jid, update).then(showTyping, () => undefined);
           });
           await sendTail;
-          const replies = formatInvestigationReply(result);
-          for (const reply of replies) {
-            await sendText(socket, jid, reply);
+          // The model writes a short, plain reply for this person; the template is only a fallback.
+          const written = await callServiceApi<{ messages: string[] }>(apiUrl, apiToken, "/api/whatsapp/reply", {
+            chatId: jid, message: text, submission: claimToCheck.slice(0, 8_000), urls: collectHttpUrls(claimToCheck), response: result,
+          }).catch(() => null);
+          const replies = written?.messages?.length ? written.messages : formatInvestigationReply(result);
+          for (const reply of replies) await sendText(socket, jid, reply);
+          if (!written) {
+            void callServiceApi(apiUrl, apiToken, "/api/whatsapp/cases", {
+              chatId: jid, submission: claimToCheck.slice(0, 8_000), urls: collectHttpUrls(claimToCheck), replyText: replies.join("\n"), response: result,
+            }).catch(() => console.warn("The WhatsApp case could not be saved to memory."));
           }
-          void callServiceApi(apiUrl, apiToken, "/api/whatsapp/cases", {
-            chatId: jid,
-            submission: claimToCheck.slice(0, 8_000),
-            urls: collectHttpUrls(claimToCheck),
-            replyText: replies.join("\n"),
-            response: result,
-          }).catch(() => console.warn("The WhatsApp case could not be saved to memory."));
           console.info("Sent the final WhatsApp investigation response.");
         } catch (error) {
           console.warn(`WhatsApp DM failed after ${Math.round((Date.now() - startedAt) / 1_000)}s: ${error instanceof Error ? error.message.slice(0, 200) : "unknown error"}`);

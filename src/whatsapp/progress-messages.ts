@@ -1,14 +1,13 @@
 export const INITIAL_INVESTIGATION_ACKNOWLEDGEMENT =
-  "Lemme verify that for you and tell you what I find.";
+  "Okay, let me check this for you. Give me a moment.";
 
 // One message per investigation stage, sent as each stage starts, so the person can follow the work.
 const PROGRESS_MESSAGES: Record<string, string> = {
-  claim_research: "🔎 Searching for evidence on this claim…",
-  fact_check_sources: "📰 Checking Nigerian fact-checkers for an existing report…",
-  official_sources: "🏛️ Checking the relevant official sources…",
-  news_sources: "🗞️ Cross-checking trusted Nigerian news coverage…",
-  link_check: "🔗 Checking where the link goes and looking for phishing warning signs…",
-  synthesis: "🧠 Got some sources. Weighing what they actually support…",
+  fact_check_sources: "Looking at what fact-checkers have said about it…",
+  official_sources: "Checking official government and company pages…",
+  news_sources: "Checking trusted Nigerian news…",
+  link_check: "Checking if the link is safe…",
+  synthesis: "Almost done, putting it together…",
 };
 
 export function createProgressMessageSelector(): (stage: string) => string | null {

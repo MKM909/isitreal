@@ -38,3 +38,18 @@ test("sends a natural finding, advice, and limitations separately without repeat
   assert.match(replies[2]!, /cannot rule out every threat/i);
   assert.ok(replies.every((reply) => reply.length <= 3_000));
 });
+
+test("fallback reply drops repeated sentences and internal jargon", () => {
+  const [first, , last] = formatInvestigationReply({
+    summary: "I could not verify this claim from the checks I completed.",
+    claims: [1, 2, 3].map(() => ({ claim: "x", finding: "unverified", explanation: "I could not complete a reliable synthesis of the sources checked.", confidence: { level: "low" } })),
+    links: [{ url: "https://gifmi.site", risk: "suspicious", summary: "Warning signs found." }],
+    sources: [],
+    advice: ["Do not share your BVN."],
+    limitations: ["The lead investigator returned an incomplete result."],
+  });
+  assert.equal((first!.match(/couldn’t verify this from the sources I checked/g) ?? []).length, 1);
+  assert.doesNotMatch(first!, /synthesis/);
+  assert.match(first!, /gifmi\.site has warning signs/);
+  assert.equal(last, undefined);
+});

@@ -57,17 +57,32 @@ export function formatInvestigationReply(result: {
   }
   if (findingParts.length === 0) findingParts.push("I couldn’t find enough information to verify this yet.");
 
-  const messages = [boundedWhatsAppMessage(findingParts.join(" "))];
+  const messages = [boundedWhatsAppMessage(uniqueSentences(findingParts.join(" ")))];
   const advice = result.advice.slice(0, 4).map(sentence).filter(Boolean);
   if (advice.length > 0) {
     messages.push(boundedWhatsAppMessage("Here’s what I’d do next: " + advice.join(" ")));
   }
 
-  const limitations = result.limitations.slice(0, 2).map(sentence).filter(Boolean);
+  const limitations = result.limitations.slice(0, 2).map(sentence).filter((line) => line && !INTERNAL_JARGON.test(line));
   if (limitations.length > 0) {
     messages.push(boundedWhatsAppMessage("One thing to keep in mind: " + limitations.join(" ")));
   }
   return messages;
+}
+
+const INTERNAL_JARGON = /investigator|synthesis|incomplete result|specialist|index/i;
+
+function uniqueSentences(text: string): string {
+  const seen = new Set<string>();
+  return text.split(/(?<=[.!?])\s+/)
+    .map((part) => part.trim())
+    .filter((part) => {
+      const key = part.toLowerCase().replace(/[’']/g, "'").replace(/couldn't|could not/g, "could not").replace(/\W+/g, " ").trim();
+      if (!key || seen.has(key) || INTERNAL_JARGON.test(part)) return false;
+      seen.add(key);
+      return true;
+    })
+    .join(" ");
 }
 
 function claimFindingMessage(finding: string): string {

@@ -9,7 +9,8 @@ export type ModelPurpose =
   | "synthesize_investigation"
   | "case_follow_up"
   | "product_question"
-  | "whatsapp_chat";
+  | "whatsapp_chat"
+  | "whatsapp_result";
 
 export interface ModelJsonRequest {
   purpose: ModelPurpose;
@@ -59,6 +60,19 @@ export class DeepSeekClient implements ModelGateway {
   ) {}
 
   async generateJson(request: ModelJsonRequest): Promise<unknown> {
+    // DeepSeek's JSON mode sometimes returns blank or cut-off content; one fresh attempt usually fixes it.
+    try {
+      return await this.generateJsonOnce(request);
+    } catch (error) {
+      const retryable = error instanceof ModelRequestError
+        && /incomplete JSON|did not return valid JSON/.test(error.message)
+        && !request.signal?.aborted;
+      if (!retryable) throw error;
+      return this.generateJsonOnce(request);
+    }
+  }
+
+  private async generateJsonOnce(request: ModelJsonRequest): Promise<unknown> {
     const apiKey = this.options.apiKey ?? process.env.DEEPSEEK_API_KEY;
     if (!apiKey?.trim()) throw new ModelConfigurationError();
 

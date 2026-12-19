@@ -26,12 +26,12 @@ test("decision retries a blank model response", async () => {
   let calls = 0;
   const model = { generateJson: async () => {
     calls += 1;
-    if (calls < 3) throw new Error("DeepSeek returned incomplete JSON.");
+    if (calls < 2) throw new Error("DeepSeek returned incomplete JSON.");
     return { action: "reply", reply: "Hello!", remember: [] };
   } };
   const decision = await decideConversationTurn(model, { facts: [], cases: [], turns: [] }, "hi");
   assert.equal(decision.reply, "Hello!");
-  assert.equal(calls, 3);
+  assert.equal(calls, 2);
 });
 
 test("forget command", () => {
