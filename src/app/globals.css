@@ -148,16 +148,16 @@ html {
   }
 }
 
-@keyframes dock-slot-in {
-  from { transform: translateY(110%); }
-  to { transform: translateY(0); }
+@keyframes dock-swap-in {
+  from { opacity: 0; transform: translateY(45%) scale(0.85); }
+  to { opacity: 1; transform: none; }
 }
 
-@keyframes dock-slot-out {
-  from { transform: translateY(0); }
-  to { transform: translateY(-110%); }
+@keyframes dock-swap-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-45%) scale(0.85); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [style*="dock-slot"] { animation-duration: 1ms !important; }
+  [style*="dock-swap"] { animation-duration: 1ms !important; }
 }
