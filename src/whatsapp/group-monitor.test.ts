@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { formatGroupLinkWarning, IntervalScanQueue, isAdminParticipant, LinkVerdictCache, parseGroupCommand } from "./group-monitor";
+import { formatGroupLinkWarning, getMessageContext, IntervalScanQueue, isAdminParticipant, isBotAddressed, LinkVerdictCache, mentionTag, parseGroupCommand, stripBotMentions } from "./group-monitor";
 
 test("parses only explicit admin commands", () => {
   assert.equal(parseGroupCommand("!isitreal on"), "on");
@@ -73,4 +73,24 @@ test("scan queue skips a tick while the previous scan is still running", async (
   await new Promise((resolveDelay) => setTimeout(resolveDelay, 200));
   queue.stop();
   assert.equal(maxConcurrent, 1);
+});
+
+test("detects @mentions of the bot and replies to its messages inside wrappers", () => {
+  const bot = ["2349135118669:12@s.whatsapp.net", "98765432101:12@lid"];
+  const mentioned = getMessageContext({ ephemeralMessage: { message: { extendedTextMessage: { text: "@98765432101 is this real?", contextInfo: { mentionedJid: ["98765432101@lid"] } } } } });
+  assert.ok(isBotAddressed(mentioned, bot));
+  const reply = getMessageContext({ extendedTextMessage: { text: "why?", contextInfo: { participant: "2349135118669@s.whatsapp.net", quotedMessage: { conversation: "That link is risky." } } } });
+  assert.ok(isBotAddressed(reply, bot));
+  const other = getMessageContext({ extendedTextMessage: { text: "@555555555 hi", contextInfo: { mentionedJid: ["555555555@s.whatsapp.net"] } } });
+  assert.ok(!isBotAddressed(other, bot));
+  assert.ok(!isBotAddressed(getMessageContext({ conversation: "plain" }), bot));
+});
+
+test("strips only the bot's mention and builds tags", () => {
+  assert.equal(stripBotMentions("@98765432101 is this real @555555555?", ["98765432101@lid"]), "is this real @555555555?");
+  assert.equal(mentionTag("2348012345678:4@s.whatsapp.net"), "@2348012345678");
+});
+
+test("link warning tags the sender", () => {
+  assert.match(formatGroupLinkWarning([{ url: "https://bad.example", risk: "malicious", summary: "" }], "@2348012345678")!, /^⚠️ @2348012345678, careful/);
 });

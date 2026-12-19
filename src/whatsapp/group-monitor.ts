@@ -31,7 +31,7 @@ function bareUser(jid: string): string {
   return jid.split("@")[0]!.split(":")[0]!;
 }
 
-export function formatGroupLinkWarning(links: Array<{ url: string; risk: string; summary: string }>): string | null {
+export function formatGroupLinkWarning(links: Array<{ url: string; risk: string; summary: string }>, senderTag = ""): string | null {
   const risky = links.filter((link) => link.risk === "malicious" || link.risk === "suspicious");
   if (risky.length === 0) return null;
   const lines = risky.slice(0, 3).map((link) => {
@@ -41,9 +41,9 @@ export function formatGroupLinkWarning(links: Array<{ url: string; risk: string;
     return `• ${host} ${label}.${summary ? " " + summary : ""}`;
   });
   return [
-    "⚠️ Is It Real? warning about a link shared above:",
+    `⚠️ ${senderTag ? senderTag + ", careful" : "Careful"}: the link you shared looks risky.`,
     ...lines,
-    "Don't enter passwords, BVN, card details or OTPs on this site, and don't forward it until it's confirmed.",
+    "Everyone: please don't open it or enter passwords, BVN, card details or codes there, and don't forward it.",
   ].join("\n");
 }
 
@@ -144,4 +144,54 @@ export class IntervalScanQueue<T> {
     this.pending = [];
     try { await this.handle(batch); } catch { /* handler reports its own failures */ } finally { this.draining = false; }
   }
+}
+
+export interface MessageContext {
+  mentionedJids: string[];
+  /** Author of the message being replied to, if this is a reply. */
+  quotedAuthor?: string;
+  quotedMessage?: unknown;
+}
+
+/** Finds WhatsApp's contextInfo (mentions, quoted reply) inside any message wrapper. */
+export function getMessageContext(content: unknown, depth = 0): MessageContext {
+  if (!content || typeof content !== "object" || depth > 5) return { mentionedJids: [] };
+  const record = content as Record<string, unknown>;
+  const info = record.contextInfo as Record<string, unknown> | undefined;
+  if (info && typeof info === "object") {
+    return {
+      mentionedJids: Array.isArray(info.mentionedJid) ? info.mentionedJid.filter((jid): jid is string => typeof jid === "string") : [],
+      quotedAuthor: typeof info.participant === "string" ? info.participant : undefined,
+      quotedMessage: info.quotedMessage ?? undefined,
+    };
+  }
+  for (const value of Object.values(record)) {
+    if (value && typeof value === "object") {
+      const found = getMessageContext(value, depth + 1);
+      if (found.mentionedJids.length || found.quotedAuthor || found.quotedMessage) return found;
+    }
+  }
+  return { mentionedJids: [] };
+}
+
+function sameUser(a: string, b: string): boolean {
+  return bareUser(a) === bareUser(b);
+}
+
+/** True when a group message @mentions the bot or replies to one of the bot's messages. */
+export function isBotAddressed(context: MessageContext, botIds: string[]): boolean {
+  const ids = botIds.filter(Boolean);
+  return context.mentionedJids.some((jid) => ids.some((id) => sameUser(jid, id)))
+    || Boolean(context.quotedAuthor && ids.some((id) => sameUser(context.quotedAuthor!, id)));
+}
+
+/** Removes the bot's own @mention tokens from the text. */
+export function stripBotMentions(text: string, botIds: string[]): string {
+  const users = new Set(botIds.filter(Boolean).map(bareUser));
+  return text.replace(/@(\d{5,})/g, (token, user: string) => (users.has(user) ? "" : token)).replace(/\s{2,}/g, " ").trim();
+}
+
+/** The "@123…" text WhatsApp renders as a tag when the jid is also passed in `mentions`. */
+export function mentionTag(jid: string): string {
+  return `@${bareUser(jid)}`;
 }
