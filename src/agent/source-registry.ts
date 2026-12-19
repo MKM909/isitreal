@@ -31,7 +31,7 @@ export function buildSourceSearchPlan(claim: string, region: string): SourceSear
   return {
     factCheckQuery: buildSiteQuery(NIGERIAN_FACT_CHECK_DOMAINS, queryTerms),
     officialQuery: buildSiteQuery(officialDomains, queryTerms),
-    newsQuery: buildSiteQuery(NIGERIAN_NEWS_DOMAINS, queryTerms),
+    newsQuery: buildSiteQuery(["premiumtimesng.com"], queryTerms),
     officialDomains: [...officialDomains],
   };
 }
@@ -91,18 +91,31 @@ function getRelevantNigerianOfficialDomains(claim: string): string[] {
 }
 
 function buildSiteQuery(domains: readonly string[], queryTerms: string): string {
-  const sites = domains.map((domain) => `site:${domain}`).join(" OR ");
-  return queryTerms ? `${sites} ${queryTerms}` : sites;
+  // Free search engines handle one site: filter well but long "site:a OR site:b" chains badly,
+  // so filter on the broadest domain and let the source classifier sort the rest.
+  const generic = new Set(["gov.ng", "services.gov.ng", "statehouse.gov.ng"]);
+  const specific = domains.find((domain) => !generic.has(domain));
+  const site = specific ?? (domains.includes("gov.ng") ? "gov.ng" : domains[0]);
+  return [site ? `site:${site}` : "", queryTerms].filter(Boolean).join(" ");
 }
 
+const QUERY_FILLER = new Set([
+  "the", "a", "an", "is", "are", "was", "were", "be", "been", "being", "of", "to", "in", "on", "for", "and", "or", "by",
+  "with", "that", "this", "these", "those", "it", "its", "as", "at", "from", "has", "have", "had", "will", "would", "can",
+  "could", "should", "may", "every", "all", "any", "some", "their", "they", "them", "there", "which", "who", "what",
+  "offering", "offers", "giving", "gives", "sponsors", "sponsored", "says", "said", "claims", "claim", "message", "people",
+]);
+
+/** A short keyword query (search engines do badly with whole sentences). */
 function cleanClaimForSearch(claim: string): string {
-  return claim
+  const words = claim
     .replace(/\b(?:site|inurl|intitle|filetype)\s*:\s*\S+/gi, " ")
-    .replace(/\b(?:OR|AND|NOT)\b/gi, " ")
+    .replace(/\b(?:OR|AND|NOT)\b/g, " ")
+    .replace(/[₦]/g, "N")
     .replace(/[^\p{L}\p{N}\s'-]/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 300);
+    .split(/\s+/)
+    .filter((word) => word && !QUERY_FILLER.has(word.toLowerCase()));
+  return [...new Set(words)].slice(0, 8).join(" ").slice(0, 200);
 }
 
 function matchesAnyDomain(hostname: string, domains: readonly string[]): boolean {

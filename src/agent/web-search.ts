@@ -1,6 +1,6 @@
 import { findElements, getAttribute, getText, hasClass, parseHtml } from "./html";
 
-export type SearchProvider = "brave" | "duckduckgo";
+export type SearchProvider = "brave" | "bing" | "duckduckgo" | "site";
 
 export interface WebSearchHit {
   title: string;
@@ -35,6 +35,8 @@ export class WebSearchService {
   // fail fast for a while so an investigation finishes on time instead of queueing 15s timeouts.
   private ddgFailures = 0;
   private ddgUnavailableUntil = 0;
+  private bingFailures = 0;
+  private bingUnavailableUntil = 0;
 
   constructor(
     private readonly options: {
@@ -46,6 +48,8 @@ export class WebSearchService {
       cacheTtlMs?: number;
       timeoutMs?: number;
       maxResponseBytes?: number;
+      /** Tests turn the free Bing feed off to exercise the DuckDuckGo path. */
+      disableBing?: boolean;
     } = {},
   ) {}
 
@@ -56,7 +60,7 @@ export class WebSearchService {
     const key = `${normalizedQuery}\u0000${maxResults}`;
     const now = this.options.now ?? Date.now;
     const cached = this.cache.get(key);
-    if (cached && now() - cached.createdAt <= (this.options.cacheTtlMs ?? 300_000)) {
+    if (cached && now() - cached.createdAt <= (this.options.cacheTtlMs ?? 1_800_000)) {
       return cached.results;
     }
 
@@ -82,6 +86,48 @@ export class WebSearchService {
 
   private async searchUncached(query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
     throwIfAborted(signal);
+    // Nigerian fact-checkers and newsrooms run WordPress with a free, key-less search API. Ask them
+    // directly alongside the search engines: it works even when the engines throttle us.
+    const sites = this.options.disableBing ? [] : directSearchSites(query);
+    if (sites.length === 0) return this.searchEngines(query, maxResults, signal);
+    const [direct, engines] = await Promise.all([
+      this.searchWordPressSites(sites, query, maxResults, signal).catch(() => [] as WebSearchHit[]),
+      this.searchEngines(query, maxResults, signal).catch((error: unknown) => error),
+    ]);
+    const engineHits = Array.isArray(engines) ? engines : [];
+    if (direct.length === 0 && !Array.isArray(engines)) throw engines;
+    const seen = new Set<string>();
+    return [...direct, ...engineHits].filter((hit) => !seen.has(hit.url) && seen.add(hit.url)).slice(0, maxResults);
+  }
+
+  private async searchWordPressSites(sites: string[], query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
+    // WordPress search matches every word, so send only the most distinctive one or two.
+    const words = searchKeywords(query);
+    const anchors = words.filter(isAnchorTerm);
+    const keywords = (anchors.length ? anchors.slice(0, 2) : words.slice(0, 2)).join(" ");
+    if (!keywords) return [];
+    const perSite = await Promise.all(sites.map(async (site) => {
+      const url = new URL(`https://${site}/wp-json/wp/v2/posts`);
+      url.searchParams.set("search", keywords);
+      url.searchParams.set("per_page", "3");
+      url.searchParams.set("_fields", "link,title,excerpt");
+      try {
+        const body = JSON.parse(await this.getText(url, { "user-agent": "Mozilla/5.0 (compatible; IsItReal/1.0; fact-check lookup)", accept: "application/json" }, signal)) as Array<{ link?: string; title?: { rendered?: string }; excerpt?: { rendered?: string } }>;
+        return (Array.isArray(body) ? body : []).flatMap((post) => post.link && /^https?:\/\//.test(post.link) ? [{
+          title: decodeXml(post.title?.rendered ?? "").slice(0, 300),
+          url: post.link,
+          description: decodeXml(post.excerpt?.rendered ?? "").replace(/\s+/g, " ").trim().slice(0, 600),
+          provider: "site" as const,
+        }] : []);
+      } catch {
+        return [];
+      }
+    }));
+    return relevantHits(query, perSite.flat()).slice(0, maxResults);
+  }
+
+  private async searchEngines(query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
+    throwIfAborted(signal);
     const braveApiKey = this.options.braveApiKey ?? process.env.BRAVE_SEARCH_API_KEY;
     if (braveApiKey?.trim()) {
       try {
@@ -93,11 +139,32 @@ export class WebSearchService {
     }
 
     const now = this.options.now ?? Date.now;
+    // Free and key-less: Bing's RSS results feed is fast and rarely blocked, so it goes first.
+    // DuckDuckGo is only the backup, which also keeps this app from exhausting DuckDuckGo for
+    // other tools on the same network.
+    if (!this.options.disableBing && this.bingUnavailableUntil <= now()) {
+      try {
+        // The results page is the most dependable; the RSS feed is a lighter backup. Both are
+        // filtered for relevance, because Bing sometimes answers bots with unrelated filler.
+        let results = relevantHits(query, await this.searchBingHtml(query, maxResults, signal).catch(() => []));
+        if (results.length === 0) results = relevantHits(query, await this.searchBingRss(query, maxResults, signal));
+        this.bingFailures = 0;
+        if (results.length > 0) return results;
+      } catch (error) {
+        throwIfAborted(signal);
+        this.bingFailures += 1;
+        if (this.bingFailures >= 3) {
+          this.bingUnavailableUntil = now() + 5 * 60_000;
+          this.bingFailures = 0;
+          console.warn(`Bing search failing (${error instanceof Error ? error.message : "unknown"}); using DuckDuckGo for 5 minutes.`);
+        }
+      }
+    }
     if (this.ddgUnavailableUntil > now()) throw new WebSearchError("Web search is temporarily unavailable.");
     try {
       const results = await this.searchDuckDuckGoFallbacks(query, maxResults, signal);
       this.ddgFailures = 0;
-      return results;
+      return this.options.disableBing ? results : relevantHits(query, results);
     } catch (error) {
       throwIfAborted(signal);
       this.ddgFailures += 1;
@@ -124,6 +191,33 @@ export class WebSearchService {
         throw new WebSearchError("Web search is temporarily unavailable.");
       }
     }
+  }
+
+  private async searchBingHtml(query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
+    const url = new URL("https://www.bing.com/search");
+    url.searchParams.set("q", query);
+    url.searchParams.set("cc", "NG");
+    url.searchParams.set("setlang", "en");
+    const html = await this.getText(url, {
+      "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+      "accept-language": "en-NG,en;q=0.9",
+      accept: "text/html,application/xhtml+xml",
+    }, signal);
+    return parseBingHtml(html, maxResults);
+  }
+
+  private async searchBingRss(query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
+    const url = new URL("https://www.bing.com/search");
+    url.searchParams.set("format", "rss");
+    url.searchParams.set("q", query);
+    url.searchParams.set("cc", "NG");
+    url.searchParams.set("setlang", "en");
+    url.searchParams.set("count", String(Math.min(10, maxResults + 2)));
+    const xml = await this.getText(url, {
+      "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+      accept: "application/rss+xml, application/xml;q=0.9, */*;q=0.5",
+    }, signal);
+    return parseBingRss(xml, maxResults);
   }
 
   private async searchBrave(query: string, maxResults: number, apiKey: string, signal?: AbortSignal): Promise<WebSearchHit[]> {
@@ -389,4 +483,104 @@ function sleepWithSignal(
   sleep: (duration: number) => Promise<void>,
 ): Promise<void> {
   return waitForSignal(sleep(milliseconds), signal);
+}
+
+export function parseBingRss(xml: string, maxResults: number): WebSearchHit[] {
+  const results: WebSearchHit[] = [];
+  const seen = new Set<string>();
+  for (const item of xml.matchAll(/<item>([\s\S]*?)<\/item>/g)) {
+    const field = (name: string) => decodeXml(item[1]!.match(new RegExp(`<${name}>([\\s\\S]*?)<\\/${name}>`))?.[1] ?? "").trim();
+    const url = field("link");
+    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    results.push({ title: field("title").slice(0, 300), url, description: field("description").slice(0, 600), provider: "bing" });
+    if (results.length >= maxResults) break;
+  }
+  return results;
+}
+
+function decodeXml(value: string): string {
+  return value
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_match, code: string) => String.fromCodePoint(Number(code)))
+    .replace(/&amp;/g, "&")
+    .replace(/<[^>]+>/g, "");
+}
+
+/** Parses Bing's results page; links are Bing redirects with the real address base64url-encoded in "u". */
+export function parseBingHtml(html: string, maxResults: number): WebSearchHit[] {
+  const results: WebSearchHit[] = [];
+  const seen = new Set<string>();
+  for (const block of html.split(/<li class="b_algo"/).slice(1)) {
+    const body = block.slice(0, block.indexOf("</li>") > 0 ? block.indexOf("</li>") : undefined);
+    const anchor = body.match(/<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
+    if (!anchor) continue;
+    const url = unwrapBingUrl(decodeXml(anchor[1]!));
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    const snippet = body.match(/<div class="b_caption"[^>]*>[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>/)?.[1] ?? "";
+    results.push({
+      title: decodeXml(anchor[2]!).replace(/\s+/g, " ").trim().slice(0, 300),
+      url,
+      description: decodeXml(snippet).replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim().slice(0, 600),
+      provider: "bing",
+    });
+    if (results.length >= maxResults) break;
+  }
+  return results;
+}
+
+function unwrapBingUrl(href: string): string | null {
+  if (/^https?:\/\//i.test(href) && !/^https?:\/\/(?:www\.)?bing\.com\/ck\//i.test(href)) return href;
+  try {
+    const encoded = new URL(href, "https://www.bing.com").searchParams.get("u");
+    if (!encoded?.startsWith("a1")) return null;
+    const decoded = Buffer.from(encoded.slice(2).replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+    return /^https?:\/\//i.test(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+const STOP_WORDS = new Set(["the", "and", "for", "with", "that", "this", "from", "are", "was", "has", "have", "will", "your", "you", "not", "but", "its", "it's", "into", "about", "official", "news", "check", "fact", "source", "nigeria", "nigerian"]);
+
+/** Keeps hits that share at least one meaningful query word; drops unrelated filler. */
+export function relevantHits(query: string, hits: WebSearchHit[]): WebSearchHit[] {
+  const terms = query.toLowerCase()
+    .replace(/\bsite:\S+/g, " ").replace(/\bOR\b/gi, " ")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((term) => term.length >= 3 && !STOP_WORDS.has(term));
+  if (terms.length === 0) return hits;
+  // When the query names something specific, a result must mention it.
+  const anchors = query.replace(/\bsite:\S+/gi, " ").split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= 3 && isAnchorTerm(word)).map((word) => word.toLowerCase());
+  return hits.filter((hit) => {
+    const haystack = `${hit.title} ${hit.description} ${hit.url}`.toLowerCase();
+    const matches = terms.filter((term) => haystack.includes(term)).length;
+    const anchorsMet = anchors.length === 0 || anchors.some((anchor) => haystack.includes(anchor));
+    return anchorsMet && matches >= Math.min(2, terms.length);
+  });
+}
+
+const DIRECT_SEARCH_GROUPS: Array<{ domains: string[]; sites: string[] }> = [
+  { domains: ["dubawa.org", "factcheckhub.com", "africacheck.org"], sites: ["dubawa.org", "factcheckhub.com"] },
+  { domains: ["premiumtimesng.com", "channelstv.com", "guardian.ng", "punchng.com", "thecable.ng", "vanguardngr.com"], sites: ["www.premiumtimesng.com"] },
+];
+
+function directSearchSites(query: string): string[] {
+  const sites = [...query.matchAll(/\bsite:(\S+)/gi)].map((match) => match[1]!.toLowerCase().replace(/^www\./, ""));
+  return [...new Set(DIRECT_SEARCH_GROUPS.filter((group) => sites.some((site) => group.domains.includes(site))).flatMap((group) => group.sites))];
+}
+
+/** Distinctive words first (acronyms, names, numbers), then the rest. */
+function searchKeywords(query: string): string[] {
+  const words = query.replace(/\bsite:\S+/gi, " ").replace(/\b(?:OR|AND|NOT)\b/g, " ").split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word.length >= 3 && !STOP_WORDS.has(word.toLowerCase()));
+  const anchors = words.filter(isAnchorTerm);
+  return [...new Set([...anchors, ...words])];
+}
+
+/** NERSI, OPay, N50000, CBN: words that name something specific. */
+function isAnchorTerm(word: string): boolean {
+  return /\d/.test(word) || /^[A-Z]{2,}$/.test(word) || /^[A-Z][a-z]*[A-Z]/.test(word);
 }

@@ -3,34 +3,26 @@ import test from "node:test";
 
 import { buildSourceSearchPlan, isNigerianOfficialSource } from "./source-registry";
 
-test("routes Nigerian grant claims through fact-checkers, relevant government portals, and newsrooms", () => {
+test("routes Nigerian grant claims through fact-checkers, government portals and newsrooms with short keyword queries", () => {
   const plan = buildSourceSearchPlan(
     "The federal government is giving every citizen a grant tomorrow.",
     "Nigeria",
   );
 
   assert.ok(plan);
-  assert.match(plan.factCheckQuery, /site:dubawa\.org/);
-  assert.match(plan.factCheckQuery, /site:factcheckhub\.com/);
-  assert.match(plan.factCheckQuery, /site:africacheck\.org/);
-  assert.match(plan.officialQuery, /site:services\.gov\.ng/);
-  assert.match(plan.officialQuery, /site:statehouse\.gov\.ng/);
-  assert.match(plan.newsQuery, /site:channelstv\.com/);
-  assert.match(plan.newsQuery, /site:premiumtimesng\.com/);
-  assert.match(plan.newsQuery, /site:guardian\.ng/);
-  assert.match(plan.newsQuery, /site:punchng\.com/);
-  assert.match(plan.newsQuery, /site:vanguardngr\.com/);
-  assert.match(plan.newsQuery, /site:thecable\.ng/);
-  assert.match(plan.newsQuery, /site:leadership\.ng/);
-  assert.match(plan.newsQuery, /site:dailypost\.ng/);
+  // One site: filter each (free engines mishandle long OR chains); fact-checkers and Premium Times
+  // are also searched directly through their own search APIs.
+  assert.equal(plan.factCheckQuery, "site:dubawa.org federal government citizen grant tomorrow");
+  assert.equal(plan.officialQuery, "site:gov.ng federal government citizen grant tomorrow");
+  assert.equal(plan.newsQuery, "site:premiumtimesng.com federal government citizen grant tomorrow");
+  assert.ok(plan.officialDomains.includes("services.gov.ng"));
 });
 
-test("routes public recruitment claims through government service portals", () => {
+test("routes public recruitment claims through government portals", () => {
   const plan = buildSourceSearchPlan("The federal government is opening recruitment next week.", "Nigeria");
 
-  assert.match(plan?.officialQuery ?? "", /site:services\.gov\.ng/);
-  assert.match(plan?.officialQuery ?? "", /site:statehouse\.gov\.ng/);
-  assert.match(plan?.officialQuery ?? "", /site:gov\.ng/);
+  assert.match(plan?.officialQuery ?? "", /^site:gov\.ng /);
+  assert.ok(plan?.officialDomains.includes("statehouse.gov.ng"));
 });
 
 test("routes bank, NIN/SIM, and health-insurance claims to their relevant regulators", () => {
@@ -40,7 +32,7 @@ test("routes bank, NIN/SIM, and health-insurance claims to their relevant regula
 
   assert.match(bankPlan?.officialQuery ?? "", /site:cbn\.gov\.ng/);
   assert.match(ninSimPlan?.officialQuery ?? "", /site:nimc\.gov\.ng/);
-  assert.match(ninSimPlan?.officialQuery ?? "", /site:ncc\.gov\.ng/);
+  assert.ok(ninSimPlan?.officialDomains.includes("ncc.gov.ng"));
   assert.match(healthPlan?.officialQuery ?? "", /site:nhia\.gov\.ng/);
 });
 

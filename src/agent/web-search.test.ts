@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { WebSearchService } from "./web-search";
+import { parseBingHtml, relevantHits, WebSearchService } from "./web-search";
 
 test("uses Brave when configured and discards malformed or duplicate results", async () => {
   const requests: URL[] = [];
   const search = new WebSearchService({
+    disableBing: true,
     braveApiKey: "test-brave-key",
     fetchImpl: async (input, init) => {
       requests.push(new URL(String(input)));
@@ -37,6 +38,7 @@ test("uses Brave when configured and discards malformed or duplicate results", a
 test("uses the DuckDuckGo HTML fallback when Brave is not configured", async () => {
   let requestHost = "";
   const search = new WebSearchService({
+    disableBing: true,
     braveApiKey: undefined,
     duckDuckGoMinIntervalMs: 0,
     fetchImpl: async (input) => {
@@ -59,6 +61,7 @@ test("uses the DuckDuckGo HTML fallback when Brave is not configured", async () 
 test("aborts an in-flight search when the investigation is cancelled", async () => {
   const controller = new AbortController();
   const service = new WebSearchService({
+    disableBing: true,
     braveApiKey: "test-key",
     timeoutMs: 5_000,
     fetchImpl: async (_input, init) => new Promise<Response>((_resolve, reject) => {
@@ -83,6 +86,7 @@ test("a cancelled queued DuckDuckGo search does not let later work overtake the 
     { headers: { "content-type": "text/html" } },
   );
   const service = new WebSearchService({
+    disableBing: true,
     duckDuckGoMinIntervalMs: 0,
     fetchImpl: async () => {
       requestCount += 1;
@@ -114,6 +118,7 @@ test("a cancelled queued DuckDuckGo search does not let later work overtake the 
 test("pauses DuckDuckGo after repeated failures so later searches fail fast", async () => {
   let calls = 0;
   const search = new WebSearchService({
+    disableBing: true,
     braveApiKey: "",
     duckDuckGoMinIntervalMs: 0,
     fetchImpl: async () => { calls += 1; throw Object.assign(new Error("timeout"), { name: "TimeoutError" }); },
@@ -126,4 +131,31 @@ test("pauses DuckDuckGo after repeated failures so later searches fail fast", as
     await assert.rejects(search.search("third query"));
     assert.equal(calls, callsBefore, "the paused provider must not be called");
   } finally { console.warn = quiet; }
+});
+
+test("uses the free Bing RSS feed first and parses its results", async () => {
+  const xml = `<?xml version="1.0"?><rss><channel><item><title>NERSI: FAQ on the &#8358;50,000 Relief</title><link>https://fmhapr.gov.ng/news/nersi-faq/</link><description>The Federal Ministry &amp; partners explain...</description></item><item><title>Dup</title><link>https://fmhapr.gov.ng/news/nersi-faq/</link><description>x</description></item></channel></rss>`;
+  const urls: string[] = [];
+  const service = new WebSearchService({
+    fetchImpl: (async (input: string | URL) => {
+      urls.push(String(input));
+      return new Response(String(input).includes("format=rss") ? xml : "<html>blocked</html>", { status: 200 });
+    }) as typeof fetch,
+  });
+  const results = await service.search("NERSI relief", { maxResults: 5 });
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.provider, "bing");
+  assert.equal(results[0]?.title, "NERSI: FAQ on the ₦50,000 Relief");
+  assert.equal(results[0]?.description, "The Federal Ministry & partners explain...");
+  assert.ok(urls.some((url) => url.startsWith("https://www.bing.com/search?format=rss")));
+});
+
+test("parses Bing result pages, unwraps redirect links and drops unrelated filler", async () => {
+  const real = Buffer.from("https://fmhapr.gov.ng/nersi/").toString("base64url");
+  const html = `<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&amp;p=x&amp;u=a1${real}&amp;ntb=1"><strong>NERSI</strong> relief support</a></h2><div class="b_caption"><p class="b_lineclamp2">The Federal Ministry &#8230; explains NERSI.</p></div></li>`
+    + `<li class="b_algo"><h2><a href="https://music.youtube.com/">YouTube Music</a></h2><div class="b_caption"><p>Listen now</p></div></li>`;
+  const parsed = parseBingHtml(html, 5);
+  assert.equal(parsed[0]?.url, "https://fmhapr.gov.ng/nersi/");
+  assert.equal(parsed[0]?.title, "NERSI relief support");
+  assert.deepEqual(relevantHits("NERSI relief OPay", parsed).map((hit) => hit.url), ["https://fmhapr.gov.ng/nersi/"]);
 });

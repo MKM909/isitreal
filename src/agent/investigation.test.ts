@@ -75,7 +75,7 @@ test("uses Nigerian fact-check, agency, and newsroom searches for a grant claim"
             { title: "Related fact check", url: "https://dubawa.org/grant-check", description: "Another fact-check result.", provider: "brave" },
           ];
         }
-        if (query.includes("site:services.gov.ng")) {
+        if (query.includes("site:gov.ng")) {
           return [{ title: "Government services", url: "https://services.gov.ng/news/grant", description: "Official service portal result.", provider: "brave" }];
         }
         return [
@@ -104,9 +104,9 @@ test("uses Nigerian fact-check, agency, and newsroom searches for a grant claim"
   const result = await harness.run({ text: claim });
 
   assert.equal(queries.length, 3);
-  assert.ok(queries.some((query) => query.includes("site:dubawa.org") && query.includes("site:factcheckhub.com")));
-  assert.ok(queries.some((query) => query.includes("site:services.gov.ng") && query.includes("site:statehouse.gov.ng")));
-  assert.ok(queries.some((query) => query.includes("site:channelstv.com") && query.includes("site:premiumtimesng.com")));
+  assert.ok(queries.some((query) => query.includes("site:dubawa.org")));
+  assert.ok(queries.some((query) => query.includes("site:gov.ng")));
+  assert.ok(queries.some((query) => query.includes("site:premiumtimesng.com")));
   assert.ok(result.sources.some((source) => source.sourceType === "fact_check"));
   assert.ok(result.sources.some((source) => source.sourceType === "official"));
   assert.ok(result.sources.some((source) => source.sourceType === "news"));
