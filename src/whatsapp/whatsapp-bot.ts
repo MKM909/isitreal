@@ -11,17 +11,47 @@ import { collectHttpUrls, formatInvestigationReply, parseWhatsAppMessageContent 
 import { waitForConnectionClose } from "./connection-lifecycle";
 import { createProgressMessageSelector, INITIAL_INVESTIGATION_ACKNOWLEDGEMENT } from "./progress-messages";
 import { createWhatsAppQrPage, createWhatsAppQrStatusPage } from "./qr-html";
+import qrcodeTerminal from "qrcode-terminal";
+import {
+  formatGroupLinkWarning, GROUP_ACTIVATION_NOTICE, GROUP_ADMIN_ONLY_NOTICE, GROUP_DEACTIVATION_NOTICE,
+  fileGroupPersistence, IntervalScanQueue, isAdminParticipant, isGroupJid, LinkVerdictCache, MonitoredGroupStore, parseGroupCommand,
+} from "./group-monitor";
+import { createSessionStoreClient, SessionKeyValueStore, useSupabaseAuthState } from "./supabase-auth-state";
 import { selectWhatsAppWebVersion } from "./wa-version";
 
 const MAX_QUEUED_MESSAGES = 20;
 const MIN_OUTBOUND_INTERVAL_MS = 2_500;
+const DEFAULT_SCAN_INTERVAL_MS = 15_000;
+const MAX_PENDING_SCAN_ITEMS = 200;
+const LINK_VERDICT_TTL_MS = 6 * 60 * 60 * 1_000;
+
+type LinkVerdict = InvestigationResponse["links"][number];
 
 interface ServerSentEvent {
   name: string;
   data: unknown;
 }
 
-export async function startLocalWhatsAppWorker(): Promise<void> {
+export type WhatsAppBotState = "starting" | "awaiting_qr_scan" | "connected" | "reconnecting" | "logged_out" | "stopped";
+
+export interface WhatsAppBotStatus {
+  state: WhatsAppBotState;
+  scanIntervalSeconds: number;
+  pendingMessages: number;
+  lastScanAt: string | null;
+  connectedSince: string | null;
+}
+
+export interface WhatsAppBotOptions {
+  /** Receives every status change, so the web server can expose it on its health endpoint. */
+  onStatus?: (status: WhatsAppBotStatus) => void;
+  /** Lets the caller own process signals (the web service shuts the HTTP server and bot down together). */
+  handleSignals?: boolean;
+  /** Receives a function that stops the bot cleanly. */
+  registerStop?: (stop: () => void) => void;
+}
+
+export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promise<void> {
   loadEnvConfig(process.cwd());
   const apiUrl = getApiUrl();
   const apiToken = process.env.INVESTIGATION_API_TOKEN?.trim();
@@ -40,33 +70,125 @@ export async function startLocalWhatsAppWorker(): Promise<void> {
   let sendTail: Promise<void> = Promise.resolve();
   let lastSentAt = 0;
   const seenMessageIds = new Set<string>();
+  const scanIntervalMs = Math.max(5_000, Number(process.env.WHATSAPP_SCAN_INTERVAL_MS) || DEFAULT_SCAN_INTERVAL_MS);
+  const printQrToLogs = process.env.WHATSAPP_QR_IN_LOGS === "true" || Boolean(process.env.RENDER);
+  // On Render the filesystem is wiped on every restart, so the session and group list live in Supabase.
+  const useSupabaseSession = process.env.WHATSAPP_SESSION_STORE?.trim() === "supabase";
+  let sessionStore: SessionKeyValueStore | undefined;
+  if (useSupabaseSession) {
+    const client = createSessionStoreClient();
+    if (!client) throw new Error("WHATSAPP_SESSION_STORE=supabase needs NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SECRET_KEY.");
+    sessionStore = new SessionKeyValueStore(client, process.env.WHATSAPP_SESSION_ID?.trim() || "default");
+    console.log("WhatsApp session is stored in Supabase.");
+  }
+  const groups = new MonitoredGroupStore(sessionStore
+    ? { load: () => sessionStore!.read("monitored-groups"), save: (list) => sessionStore!.writeMany([["monitored-groups", list]]) }
+    : fileGroupPersistence(resolve(authDirectory, "monitored-groups.json")));
+  await groups.load();
+  const linkVerdicts = new LinkVerdictCache<LinkVerdict>(LINK_VERDICT_TTL_MS);
+  const status: WhatsAppBotStatus = {
+    state: "starting", scanIntervalSeconds: Math.round(scanIntervalMs / 1_000), pendingMessages: 0, lastScanAt: null, connectedSince: null,
+  };
+  const reportStatus = (change: Partial<WhatsAppBotStatus> = {}) => {
+    Object.assign(status, change);
+    options.onStatus?.({ ...status });
+  };
+  reportStatus();
   const updateQrPage = (html: string) => {
     qrPageWriteTail = qrPageWriteTail
       .then(() => writePrivateHtml(qrPagePath, html))
       .catch(() => console.warn("The local WhatsApp QR page could not be updated."));
   };
 
-  const sendText = (socket: WASocket, jid: string, text: string): Promise<void> => {
+  const sendText = (socket: WASocket, jid: string, text: string, quoted?: WAMessage): Promise<void> => {
     const sendTask = sendTail.then(async () => {
       const waitMs = Math.max(0, MIN_OUTBOUND_INTERVAL_MS - (Date.now() - lastSentAt));
       if (waitMs) await delay(waitMs);
-      await socket.sendMessage(jid, { text });
+      await socket.sendMessage(jid, { text }, quoted ? { quoted } : undefined);
       lastSentAt = Date.now();
     });
     sendTail = sendTask.catch(() => undefined);
     return sendTask;
   };
 
-  const processMessage = async (socket: WASocket, message: WAMessage): Promise<void> => {
+  const processGroupMessage = async (socket: WASocket, jid: string, message: WAMessage): Promise<void> => {
+    const parsed = parseWhatsAppMessageContent(message.message);
+    const command = parseGroupCommand(parsed.text);
+    if (command) {
+      const sender = message.key.participant;
+      const metadata = await socket.groupMetadata(jid).catch(() => undefined);
+      if (command === "status") {
+        await sendText(socket, jid, groups.has(jid) ? "Is It Real? link checks are ON for this group." : "Is It Real? link checks are OFF for this group. A group admin can send \"!isitreal on\".");
+        return;
+      }
+      if (!sender || !metadata || !isAdminParticipant(metadata.participants, sender)) {
+        await sendText(socket, jid, GROUP_ADMIN_ONLY_NOTICE);
+        return;
+      }
+      await groups.set(jid, command === "on");
+      await sendText(socket, jid, command === "on" ? GROUP_ACTIVATION_NOTICE : GROUP_DEACTIVATION_NOTICE);
+      console.info(`Group link checks turned ${command} by an admin.`);
+      return;
+    }
+    if (!groups.has(jid) || !parsed.text) return;
+    const urls = collectHttpUrls(parsed.text);
+    if (urls.length === 0) return;
+
+    const verdicts: LinkVerdict[] = [];
+    const unchecked = urls.filter((url) => {
+      const cached = linkVerdicts.get(url);
+      if (cached) verdicts.push(cached);
+      return !cached;
+    });
+    if (unchecked.length > 0) {
+      try {
+        const result = await runInvestigation(apiUrl, apiToken, unchecked.join("\n"), () => undefined);
+        for (const link of result.links) {
+          linkVerdicts.set(link.url, link);
+          verdicts.push(link);
+        }
+      } catch {
+        console.warn("A group link check could not be completed; no warning was posted.");
+        return;
+      }
+    }
+    const warning = formatGroupLinkWarning(verdicts);
+    if (!warning) {
+      console.info("Checked a group link; no warning signs, nothing posted.");
+      return;
+    }
+    await sendText(socket, jid, warning, message);
+    console.info("Posted a group link warning.");
+  };
+
+  const scanQueue = new IntervalScanQueue<{ socket: WASocket; message: WAMessage }>(scanIntervalMs, MAX_PENDING_SCAN_ITEMS, async (batch) => {
+    console.info(`Scanning ${batch.length} new WhatsApp message(s).`);
+    reportStatus({ lastScanAt: new Date().toISOString(), pendingMessages: 0 });
+    for (const { socket, message } of batch) {
+      const jid = message.key.remoteJid!;
+      try {
+        if (isGroupJid(jid)) await processGroupMessage(socket, jid, message);
+        else await processDirectMessage(socket, jid, message);
+      } catch {
+        console.warn("A WhatsApp message could not be processed.");
+      }
+    }
+  });
+
+  const enqueueMessage = (socket: WASocket, message: WAMessage): void => {
     const jid = message.key.remoteJid;
-    if (!jid || message.key.fromMe || jid.endsWith("@g.us") || jid.endsWith("@broadcast") || jid === "status@broadcast") return;
+    if (!jid || message.key.fromMe || jid.endsWith("@broadcast") || jid.endsWith("@newsletter")) return;
     const messageId = message.key.id;
     if (messageId && seenMessageIds.has(messageId)) return;
     if (messageId) {
       seenMessageIds.add(messageId);
       if (seenMessageIds.size > 5_000) seenMessageIds.delete(seenMessageIds.values().next().value as string);
     }
+    if (!scanQueue.push({ socket, message })) console.warn("WhatsApp scan queue is full; a message was skipped.");
+    reportStatus({ pendingMessages: scanQueue.size });
+  };
 
+  const processDirectMessage = async (socket: WASocket, jid: string, message: WAMessage): Promise<void> => {
     const parsed = parseWhatsAppMessageContent(message.message);
     console.info(`Received a direct WhatsApp message (${parsed.isImage ? "image" : parsed.text ? "text" : "unsupported content"}).`);
     if (!parsed.text) {
@@ -113,15 +235,23 @@ export async function startLocalWhatsAppWorker(): Promise<void> {
   };
 
   const stop = () => {
+    if (stopping) return;
     stopping = true;
+    scanQueue.stop();
     activeSocket?.end(undefined);
   };
-  process.once("SIGINT", stop);
-  process.once("SIGTERM", stop);
+  const handleSignals = options.handleSignals ?? true;
+  options.registerStop?.(stop);
+  if (handleSignals) {
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+  }
 
+  scanQueue.start();
+  console.log(`Scanning new WhatsApp messages every ${Math.round(scanIntervalMs / 1_000)} seconds.`);
   let reconnectDelay = 1_000;
   while (!stopping) {
-    const { state, saveCreds } = await useMultiFileAuthState(authDirectory);
+    const { state, saveCreds } = sessionStore ? await useSupabaseAuthState(sessionStore) : await useMultiFileAuthState(authDirectory);
     const lookup = await fetchLatestWaWebVersion({ timeout: 10_000 });
     const { version, source } = selectWhatsAppWebVersion(lookup);
     if (source === "live") {
@@ -146,11 +276,17 @@ export async function startLocalWhatsAppWorker(): Promise<void> {
           qrPageNoticePrinted = true;
         }
         updateQrPage(createWhatsAppQrPage(update.qr));
+        reportStatus({ state: "awaiting_qr_scan" });
+        if (printQrToLogs) {
+          console.log("Scan this QR from WhatsApp > Linked devices (keep these logs private):");
+          qrcodeTerminal.generate(update.qr, { small: true }, (value) => console.log(value));
+        }
       }
       if (update.connection === "open") {
         reconnectDelay = 1_000;
+        reportStatus({ state: "connected", connectedSince: new Date().toISOString() });
         updateQrPage(createWhatsAppQrStatusPage("WhatsApp is connected. The pairing QR has been removed."));
-        console.log("WhatsApp connected. Direct messages are enabled; group messages are ignored.");
+        console.log("WhatsApp connected. Direct messages are enabled; groups are checked after an admin sends \"!isitreal on\".");
       }
       if (update.connection === "close") {
         const disconnectError = update.lastDisconnect?.error as Boom | undefined;
@@ -160,13 +296,14 @@ export async function startLocalWhatsAppWorker(): Promise<void> {
         console.warn(`WhatsApp connection closed (status ${statusCode ?? "unknown"}${detail ? `, ${detail}` : ""}).`);
         if (statusCode === DisconnectReason.loggedOut) {
           stopping = true;
+          reportStatus({ state: "logged_out", connectedSince: null });
           console.error("WhatsApp session logged out. Remove the local auth directory and scan a new QR to reconnect.");
         }
       }
     });
     socket.ev.on("messages.upsert", ({ type, messages }) => {
       if (type !== "notify") return;
-      for (const message of messages) void processMessage(socket, message);
+      for (const message of messages) enqueueMessage(socket, message);
     });
 
     await waitForConnectionClose((onConnection) => {
@@ -175,6 +312,7 @@ export async function startLocalWhatsAppWorker(): Promise<void> {
     if (stopping) break;
     socket.end(undefined);
     activeSocket = undefined;
+    reportStatus({ state: "reconnecting", connectedSince: null });
     console.warn(`WhatsApp disconnected; reconnecting in ${Math.ceil(reconnectDelay / 1_000)} second(s).`);
     await delay(reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 2, 30_000);
@@ -185,9 +323,10 @@ export async function startLocalWhatsAppWorker(): Promise<void> {
   await sendTail.catch(() => undefined);
   process.removeListener("SIGINT", stop);
   process.removeListener("SIGTERM", stop);
-  updateQrPage(createWhatsAppQrStatusPage("The local WhatsApp worker stopped. Restart it to generate a new QR."));
+  if (status.state !== "logged_out") reportStatus({ state: "stopped", connectedSince: null });
+  updateQrPage(createWhatsAppQrStatusPage("The WhatsApp bot stopped. Restart it to generate a new QR."));
   await qrPageWriteTail;
-  console.log("Local WhatsApp worker stopped.");
+  console.log("WhatsApp bot stopped.");
 }
 
 async function writePrivateHtml(path: string, html: string): Promise<void> {

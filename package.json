@@ -12,7 +12,9 @@
     "test": "tsx --test src/**/*.test.ts",
     "stress:harness": "tsx scripts/stress-harness.ts",
     "typecheck": "tsc --noEmit",
-    "whatsapp:local": "tsx scripts/whatsapp-local.ts"
+    "whatsapp:local": "tsx scripts/whatsapp-local.ts",
+    "start:render": "tsx scripts/web-service.ts",
+    "whatsapp:import-session": "tsx scripts/import-whatsapp-session.ts"
   },
   "dependencies": {
     "@hugeicons/core-free-icons": "^4.4.0",
@@ -28,6 +30,7 @@
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "tldts": "7.6.9",
+    "tsx": "4.23.16",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -38,7 +41,6 @@
     "@types/react-dom": "^19",
     "postcss": "^8.5.6",
     "tailwindcss": "4.3.3",
-    "tsx": "4.23.16",
     "typescript": "^5"
   },
   "overrides": {

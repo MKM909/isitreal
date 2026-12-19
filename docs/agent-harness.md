@@ -1,6 +1,6 @@
 # Investigation, memory, and portal
 
-The repository contains a text-and-screenshot portal investigation path plus the original stateless harness endpoint. The portal authenticates with Supabase, saves each result to the account's private scope, and uses hybrid RAG retrieval for case follow-ups. The legacy endpoint remains useful for the later Render worker and local stress harness; it does not save a user's case.
+The repository contains a text-and-screenshot portal investigation path plus the original stateless harness endpoint. The portal authenticates with Supabase, saves each result to the account's private scope, and uses hybrid RAG retrieval for case follow-ups. The legacy endpoint remains useful for the WhatsApp bot and local stress harness; it does not save a user's case.
 
 ## Current portal path
 
@@ -10,7 +10,7 @@ The repository contains a text-and-screenshot portal investigation path plus the
 4. `/portal/cases/:caseId` can answer follow-ups from the saved result, recent conversation, and relevant personal-scope memories. Retrieval combines Postgres full-text search and pgvector similarity with reciprocal-rank fusion, then expands one graph hop. The model receives a compact set of dated records and source links rather than the whole memory graph.
 5. Requests asking for current or changing information are told that the saved check is historical and need a new investigation. Link-risk and claim-verdict responses are never served from the semantic context cache.
 
-`POST /api/investigations` is still the stateless bearer-token SSE endpoint. It runs the same investigation harness but has no account and does not write personal memory. The Render WhatsApp worker is not connected yet.
+`POST /api/investigations` is still the stateless bearer-token SSE endpoint. It runs the same investigation harness but has no account and does not write personal memory. The WhatsApp bot calls it over loopback from inside the Render Web Service.
 
 ## Scoped graph memory
 
@@ -48,8 +48,8 @@ Entries expire after 24 hours by default; `SEMANTIC_CONTEXT_CACHE_TTL_SECONDS` c
 1. Add `DEEPSEEK_API_KEY`, Supabase server settings, and a random `INVESTIGATION_API_TOKEN` to `.env.local`. The API token protects both the stateless investigation endpoint and the WhatsApp product-answer endpoint.
 2. Start the Next.js app with `npm run dev`.
 3. In a second terminal run `npm run whatsapp:local`. Open `.baileys_auth/whatsapp-qr.html` in a browser and scan it from the spare WhatsApp account using **Linked devices**. The local-only page refreshes during pairing and removes the QR after connection; the session stays in the ignored `.baileys_auth/` directory.
-4. Send a direct greeting to exercise the product-question semantic context path, or send a factual message/link to exercise the investigation harness and paced progress updates. Group messages are ignored. Image bytes are not processed by this local worker yet; submit screenshots through the portal.
-5. Stop the worker with Ctrl+C. Keep the terminal private while the QR is visible, and never share or commit the auth directory.
+4. Send a direct greeting to exercise the product-question semantic context path, or send a factual message/link to exercise the investigation harness and paced progress updates. Groups are checked only after a group admin sends `!isitreal on` (`off` stops, `status` reports); the bot then posts an in-group reply only for suspicious or malicious links. New messages are scanned every 15 seconds (`WHATSAPP_SCAN_INTERVAL_MS`). Image bytes are not processed yet; submit screenshots through the portal.
+5. Stop the bot with Ctrl+C. Keep the terminal private while the QR is visible, and never share or commit the auth directory.
 
 Keep `SUPABASE_SECRET_KEY`, `DEEPSEEK_API_KEY`, `EMBEDDING_API_KEY`, and `CLOUDINARY_API_SECRET` in server-only deployment settings. Never use a `NEXT_PUBLIC_` prefix for them.
 
@@ -57,7 +57,7 @@ Keep `SUPABASE_SECRET_KEY`, `DEEPSEEK_API_KEY`, `EMBEDDING_API_KEY`, and `CLOUDI
 
 - Portal screenshot upload and text extraction, case attachment retention/deletion, email-bound trusted-contact invitations, recipient consent, portal inbox alerts, reported-interaction follow-up, and the conditional contact-email action are implemented in code; they still require the Supabase migration and live two-account/RLS verification.
 - Email invitations are not sent automatically. The inviter copies or opens a draft for the one-time invite link. Alert delivery is currently in the recipient portal; WhatsApp delivery comes later.
-- A local Baileys v6 connection harness is available for direct-message tests. It resolves WhatsApp Web's current protocol revision before connecting and falls back to Baileys' bundled revision if that lookup is unavailable. It ignores group messages, queues and paces outbound replies, streams up to two investigation progress updates, and routes general product questions through the same semantic fact cache. Screenshot media, portal account linking, cross-scope WhatsApp memory, groups, and the Render worker remain incomplete.
+- A local Baileys v6 connection harness is available for direct-message tests. It resolves WhatsApp Web's current protocol revision before connecting and falls back to Baileys' bundled revision if that lookup is unavailable. It checks admin-enabled groups for risky links, queues new messages into a 15-second scan, paces outbound replies, streams up to two investigation progress updates, and routes general product questions through the same semantic fact cache. In production it runs inside the Render Web Service (`npm run start:render`, health at `/healthz`). Screenshot media, portal account linking, cross-scope WhatsApp memory, and group-scoped case memory remain incomplete.
 - The local worker uses Baileys' multi-file auth helper only for development. Never commit `.baileys_auth/` or include session files in a source bundle. Before a Render deployment, replace local file auth with durable protected storage, plan a secure one-time session transfer, and preserve one active session owner. Do not imitate or evade platform enforcement.
 - Community signals are not contributed or broadcast yet. Report counts must never be treated as proof of a verdict.
 - Account export and account-wide deletion UI are not implemented. Database foreign keys cascade a user's personal data when their Auth account is deleted.

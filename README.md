@@ -7,7 +7,7 @@ An AI investigation agent for messages, screenshots, links, and public claims. I
 This is one TypeScript/Next.js codebase for the portal and the agent harness.
 
 - **Vercel:** Next.js landing page and, as it is built, the user portal.
-- **Render:** A separate long-running worker process for Baileys and agent orchestration, from this same repository.
+- **Render:** One Web Service (`render.yaml`, `npm run start:render`) that serves the Next.js app and runs the Baileys WhatsApp bot in the same process.
 - **Supabase:** User accounts and persistent investigation memory. The graph memory will use Postgres tables for nodes and edges, with `pgvector` for semantic retrieval.
 - **DeepSeek:** The reasoning model used by the investigation harness.
 
@@ -29,4 +29,4 @@ Keep `.env.local` out of Git. Supabase secret keys and the DeepSeek API key belo
 
 ## Deployment direction
 
-Connect this repository to Vercel as a Next.js project. Connect the same repository to Render later as a Background Worker, with its own build/start commands and server-only environment variables. The portal case API and current agent routes run in Next.js; the Baileys socket will run in the Render worker, not inside a Next.js request handler.
+Connect this repository to Vercel as a Next.js project. On Render, deploy it as a single Web Service from `render.yaml`: `scripts/web-service.ts` serves Next.js on `$PORT`, answers `GET /healthz` with the web and WhatsApp bot state, and runs the Baileys socket in the same process (not inside a request handler). Keep it at one instance so there is only one WhatsApp session owner.

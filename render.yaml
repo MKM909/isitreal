@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: is-it-real
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start:render
+    healthCheckPath: /healthz
+    numInstances: 1 # exactly one WhatsApp session owner; the bot runs inside this web process
+    envVars:
+      - key: NODE_VERSION
+        value: 20.18.1
+      # Free plan has no disk: the linked WhatsApp session and group settings live in Supabase.
+      - key: WHATSAPP_SESSION_STORE
+        value: supabase
+      - key: WHATSAPP_SESSION_ID
+        value: default
+      - key: BAILEYS_AUTH_DIR
+        value: /tmp/baileys_auth
+      - key: WHATSAPP_SCAN_INTERVAL_MS
+        value: "15000"
+      - key: WHATSAPP_QR_IN_LOGS
+        value: "true"
+      - key: INVESTIGATION_API_TOKEN
+        generateValue: true
+      - key: DEEPSEEK_API_KEY
+        sync: false
+      - key: NEXT_PUBLIC_SUPABASE_URL
+        sync: false
+      - key: NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: NEXT_PUBLIC_SITE_URL
+        sync: false
