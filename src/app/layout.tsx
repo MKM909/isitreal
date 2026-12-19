@@ -2,8 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono, Instrument_Serif, Inter, Lora, Poppins } from "next/font/google";
 import "./globals.css";
 import { Navigation } from "../components/Navigation";
-import { ConsentBanner } from "../components/legal/ConsentBanner";
-import { APP_NAME, APP_DESCRIPTION, APP_TAGLINE } from "../lib/config";
+import { siteConfig } from "../lib/site-config";
 import Script from "next/script";
 
 const geistSans = Geist({
@@ -40,25 +39,28 @@ const poppins = Poppins({
 });
 
 export const metadata: Metadata = {
-  title: `${APP_NAME} — ${APP_TAGLINE}`,
-  description: APP_DESCRIPTION,
+  title: `${siteConfig.name} — ${siteConfig.tagline}`,
+  description: siteConfig.description,
   keywords: [
-    "invoice generator",
-    "receipt generator",
-    "nigeria invoice maker",
-    "free invoice nigeria",
-    "naira invoice",
-    "free receipt maker",
-    "paidup",
+    "is it real",
+    "scam checker",
+    "fact check nigeria",
+    "fake news checker",
+    "verify whatsapp message",
+    "check suspicious link",
+    "misinformation nigeria",
+    "phishing link checker",
+    "fake giveaway check",
+    "ask ava",
   ],
-  authors: [{ name: APP_NAME }],
+  authors: [{ name: siteConfig.name }],
   icons: {
     icon: "/paidup_icon.svg",
     apple: "/paidup_icon.svg",
   },
   openGraph: {
-    title: `${APP_NAME} — ${APP_TAGLINE}`,
-    description: APP_DESCRIPTION,
+    title: `${siteConfig.name} — ${siteConfig.tagline}`,
+    description: siteConfig.description,
     type: "website",
     locale: "en_NG",
   },
@@ -102,7 +104,6 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col bg-white text-slate-900">
         <Navigation />
         <main className="flex-1 flex flex-col">{children}</main>
-        <ConsentBanner />
       </body>
     </html>
   );

@@ -173,65 +173,8 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* ── Social Proof / Metric Section ── */}
-      <section className="pt-4 sm:pt-8 pb-16 sm:pb-20 bg-[#f7f7f7] px-4 sm:px-6 lg:px-8">
-        <div className="max-w-6xl mx-auto w-full text-left">
-          {/* Header & Subtitle */}
-          <h2
-            className="text-3xl sm:text-4xl lg:text-5xl text-black font-medium tracking-tight"
-            style={{ fontFamily: "var(--font-lora), Georgia, serif" }}
-          >
-            Don&apos;t Just Take Our Word for It
-          </h2>
-          <p
-            className="mt-2 text-base sm:text-lg text-slate-600 font-medium"
-            style={{ fontFamily: "var(--font-inter), sans-serif" }}
-          >
-            100+ Active Users
-          </p>
-
-          {/* Thin horizontal divider */}
-          <div className="w-full border-b border-slate-200 mt-5 mb-8 sm:mb-10" />
-
-          {/* Massive Number & Metric Label */}
-          <div className="flex flex-col sm:flex-row sm:items-end gap-3 sm:gap-6">
-            <span
-              className="text-6xl sm:text-7xl md:text-8xl lg:text-9xl text-black leading-none font-normal tracking-tight"
-              style={{ fontFamily: "var(--font-lora), Georgia, serif" }}
-            >
-              20,005
-            </span>
-            <span
-              className="text-xl sm:text-2xl md:text-3xl text-slate-500 font-normal leading-tight pb-1 sm:pb-2.5 lg:pb-3.5"
-              style={{ fontFamily: "var(--font-inter), sans-serif" }}
-            >
-              Documents{" "}
-              <span className="relative inline-block text-[#00965e]">
-                made with Paidup
-                <svg
-                  className="absolute pointer-events-none overflow-visible"
-                  style={{ left: "-2%", bottom: "-0.04em", width: "104%", height: "0.32em" }}
-                  viewBox="0 0 200 12"
-                  fill="none"
-                  preserveAspectRatio="none"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M 0 6 C 3 1,9 1,12.5 6 C 16 11,22 11,25 6 C 28 1,34 1,37.5 6 C 41 11,47 11,50 6 C 53 1,59 1,62.5 6 C 66 11,72 11,75 6 C 78 1,84 1,87.5 6 C 91 11,97 11,100 6 C 103 1,109 1,112.5 6 C 116 11,122 11,125 6 C 128 1,134 1,137.5 6 C 141 11,147 11,150 6 C 153 1,159 1,162.5 6 C 166 11,172 11,175 6 C 178 1,184 1,187.5 6 C 191 11,197 11,200 6"
-                    stroke="#00e676"
-                    strokeWidth="4.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </span>
-            </span>
-          </div>
-        </div>
-      </section>
-
       {/* ── Pre-Footer Banner (Mountain Range) ── */}
-      <section className="pb-6 sm:pb-8 bg-[#f7f7f7] px-4 sm:px-6 lg:px-8">
+      <section className="pt-4 sm:pt-8 pb-6 sm:pb-8 bg-[#f7f7f7] px-4 sm:px-6 lg:px-8">
         <div className="max-w-6xl mx-auto w-full">
           <div className="relative w-full rounded-3xl overflow-hidden py-16 sm:py-24 lg:py-28 px-6 sm:px-12 flex flex-col items-center justify-center text-center shadow-sm">
             {/* Background Image */}

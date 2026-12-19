@@ -1,0 +1,8 @@
+.baileys_auth
+.env
+.env.*
+!.env.example
+.mcp.json
+.next
+node_modules
+tsconfig.tsbuildinfo
