@@ -1,0 +1,212 @@
+/**
+ * Conversation-style pipeline: turns an exported WhatsApp chat between real people into short,
+ * scrubbed (context → reply) examples plus measured style statistics. The bot retrieves a few of
+ * these before replying so it sounds like a person texting, not a customer-service script.
+ *
+ * Stages: parse → clean → scrub personal data → sessionize → merge bubbles into turns → pair →
+ * featurize → classify the moment (intent) → quality filter + dedupe → style profile.
+ * Only style is learned: the examples' topics, names and facts are never shown to users as facts.
+ */
+
+export interface ChatMessage { at: Date; speaker: string; text: string }
+export interface Turn { speaker: string; bubbles: string[]; at: Date }
+export type StyleIntent =
+  | "greeting" | "farewell" | "thanks" | "apology" | "worry" | "confusion" | "laughter"
+  | "good_news" | "bad_news" | "agreement" | "question" | "statement";
+
+export interface StyleExample {
+  intent: StyleIntent;
+  /** What the other person said (up to two turns, oldest first, bubbles joined by " / "). */
+  context: string;
+  /** The reply, as the bubbles the person actually sent. */
+  reply: string[];
+  features: StyleFeatures;
+}
+
+export interface StyleFeatures { words: number; bubbles: number; emoji: number; laughter: boolean; question: boolean; lowercaseStart: boolean }
+
+export interface StyleProfile {
+  examples: number;
+  medianReplyWords: number;
+  p90ReplyWords: number;
+  multiBubbleShare: number;
+  emojiShare: number;
+  laughterShare: number;
+  questionBackShare: number;
+  lowercaseStartShare: number;
+  topEmoji: string[];
+  intents: Partial<Record<StyleIntent, number>>;
+}
+
+// Android ("27/09/2024, 10:57 pm - Name: text") and iOS ("[27/09/2024, 22:57:01] Name: text") exports.
+const ANDROID_LINE = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4}),? (\d{1,2}):(\d{2})(?::\d{2})?[\u202f\s]?([ap]\.?m\.?|AM|PM)? - ([^:]{1,60}): ([\s\S]*)$/i;
+const IOS_LINE = /^\u200e?\[(\d{1,2})\/(\d{1,2})\/(\d{2,4}),? (\d{1,2}):(\d{2})(?::\d{2})?[\u202f\s]?([ap]\.?m\.?|AM|PM)?\] ([^:]{1,60}): ([\s\S]*)$/i;
+const NEW_ENTRY = /^\u200e?\[?\d{1,2}\/\d{1,2}\/\d{2,4},? \d{1,2}:\d{2}/;
+
+export function parseWhatsAppExport(raw: string): ChatMessage[] {
+  const messages: ChatMessage[] = [];
+  for (const line of raw.replace(/\r\n?/g, "\n").split("\n")) {
+    const match = line.match(ANDROID_LINE) ?? line.match(IOS_LINE);
+    if (match) {
+      const [, day, month, yearRaw, hourRaw, minute, meridiem, speaker, text] = match;
+      const year = yearRaw!.length === 2 ? 2000 + Number(yearRaw) : Number(yearRaw);
+      let hour = Number(hourRaw);
+      if (meridiem && /p/i.test(meridiem) && hour < 12) hour += 12;
+      if (meridiem && /a/i.test(meridiem) && hour === 12) hour = 0;
+      messages.push({ at: new Date(year, Number(month) - 1, Number(day), hour, Number(minute)), speaker: speaker!.trim(), text: text! });
+    } else if (messages.length > 0 && line.trim() && !NEW_ENTRY.test(line)) {
+      messages[messages.length - 1]!.text += `\n${line}`; // continuation of a multi-line message
+    }
+  }
+  return messages;
+}
+
+const SYSTEM_TEXT = /^(?:<media omitted>|<attached:|null$|this message was deleted|you deleted this message|.*omitted>?$|missed (?:voice|video) call|waiting for this message|messages and calls are end-to-end encrypted|.*(?:joined using|changed the (?:subject|group)|added|removed|left)$)/i;
+const SENSITIVE = /\b(?:password|passcode|otp|pin|bvn|nin|cvv|card number|account (?:number|no)|acct|sort code|iban|swift|routing|ssn|login|username|token|api key|secret|address|home|hospital|sick|ill|pregnan|died|death|funeral|police|arrest|court|church|mosque|pray|sex|nude|drunk|weed)\b/i;
+const URL = /\b(?:https?:\/\/|www\.)\S+/gi;
+const EMAIL = /[\w.+-]+@[\w-]+\.[\w.]+/g;
+const PHONE = /(?:\+?\d[\d\s-]{7,}\d)/g;
+const LONG_NUMBER = /\b\d{5,}\b/g;
+const MENTION = /@\S+/g;
+
+/** Removes links, contact details, long numbers and the participants' names; null drops the message. */
+export function scrubText(text: string, names: string[]): string | null {
+  const trimmed = text.trim();
+  if (!trimmed || SYSTEM_TEXT.test(trimmed)) return null;
+  if (SENSITIVE.test(trimmed)) return null;
+  let clean = trimmed.replace(/<this message was edited>/gi, "").replace(URL, "").replace(EMAIL, "").replace(PHONE, "").replace(LONG_NUMBER, "").replace(MENTION, "");
+  for (const name of names) {
+    for (const part of name.split(/\s+/).filter((piece) => piece.length >= 3)) {
+      clean = clean.replace(new RegExp(`\\b${escapeRegExp(part)}\\b`, "gi"), "");
+    }
+  }
+  clean = clean.replace(/\s+/g, " ").replace(/\s+([,.!?])/g, "$1").trim();
+  return clean.length >= 1 && /[\p{L}\p{Extended_Pictographic}]/u.test(clean) ? clean : null;
+}
+
+/** Splits into conversations at long gaps, merges consecutive bubbles from one person into a turn. */
+export function buildTurns(messages: ChatMessage[], gapMinutes = 45): Turn[][] {
+  const names = [...new Set(messages.map((message) => message.speaker))];
+  const sessions: Turn[][] = [];
+  let current: Turn[] = [];
+  let lastAt = 0;
+  for (const message of messages) {
+    const text = scrubText(message.text, names);
+    const gap = message.at.getTime() - lastAt > gapMinutes * 60_000;
+    lastAt = message.at.getTime();
+    if (gap && current.length) { sessions.push(current); current = []; }
+    if (text === null) {
+      // A dropped (media/sensitive) message breaks the exchange so pairs never skip over it.
+      if (current.length) { sessions.push(current); current = []; }
+      continue;
+    }
+    const last = current[current.length - 1];
+    if (last && last.speaker === message.speaker && last.bubbles.length < 6) last.bubbles.push(...text.split("\n").map((line) => line.trim()).filter(Boolean));
+    else current.push({ speaker: message.speaker, bubbles: text.split("\n").map((line) => line.trim()).filter(Boolean), at: message.at });
+  }
+  if (current.length) sessions.push(current);
+  return sessions.filter((session) => session.length >= 2);
+}
+
+const EMOJI = /\p{Extended_Pictographic}/gu;
+const LAUGHTER = /😂|🤣|😆|😅|\b(?:lol|lmao|lmfao|haha+|hehe+|kmt|lwkm(?:d)?)\b/i;
+
+export function featurize(bubbles: string[]): StyleFeatures {
+  const text = bubbles.join(" ");
+  return {
+    words: text.split(/\s+/).filter(Boolean).length,
+    bubbles: bubbles.length,
+    emoji: (text.match(EMOJI) ?? []).length,
+    laughter: LAUGHTER.test(text),
+    question: /\?\s*$/.test(bubbles[bubbles.length - 1] ?? ""),
+    lowercaseStart: /^[a-z]/.test(bubbles[0] ?? ""),
+  };
+}
+
+const INTENT_RULES: Array<[StyleIntent, RegExp]> = [
+  ["greeting", /^(?:hi+|hey+|hello+|good (?:morning|afternoon|evening|day)|morning|how far|how (?:are|r) (?:you|u)|wetin dey|sup|wassup|yo)\b/i],
+  ["farewell", /\b(?:good ?night|bye+|talk (?:to you )?later|ttyl|see you|later then|i'?m off|sleep well|gn)\b/i],
+  ["thanks", /\b(?:thanks?|thank (?:you|u)|tnx|thx|appreciate|e ?se|dalu|nagode)\b/i],
+  ["apology", /\b(?:sorry|my bad|apologi[sz]e|forgive)\b/i],
+  ["worry", /\b(?:worried|scared|afraid|panic|wahala|problem|issue|stuck|can'?t|cannot|not working|broke|failed|fear|stress|tired)\b|😟|😩|😢|😭|😰/i],
+  ["confusion", /\b(?:what do you mean|i don'?t (?:get|understand)|confus|huh|which one|meaning\??|explain)\b|^\?+$|🤔/i],
+  ["laughter", LAUGHTER],
+  ["good_news", /\b(?:finally|it worked|works now|done|passed|got (?:it|the)|won|congrat|great news|yay)\b|🎉|🥳|🔥/i],
+  ["bad_news", /\b(?:lost|didn'?t work|rejected|failed|bad news|scammed|hacked|stolen)\b/i],
+  ["agreement", /^(?:ok+|okay|kk|alright|sure|yes+|yeah|yep|true|exactly|correct|no wahala|bet|fine)\b/i],
+  ["question", /\?\s*$/],
+];
+
+export function classifyIntent(text: string): StyleIntent {
+  const value = text.trim();
+  for (const [intent, rule] of INTENT_RULES) if (rule.test(value)) return intent;
+  return "statement";
+}
+
+/** Builds deduplicated (context → reply) examples from a parsed chat. */
+export function buildExamples(messages: ChatMessage[]): StyleExample[] {
+  const examples: StyleExample[] = [];
+  const seen = new Set<string>();
+  for (const session of buildTurns(messages)) {
+    for (let index = 1; index < session.length; index += 1) {
+      const turn = session[index]!;
+      const previous = session[index - 1]!;
+      if (previous.speaker === turn.speaker) continue;
+      const features = featurize(turn.bubbles);
+      // Quality: a real reply, short enough to be chat, not a wall of text or a lone emoji spam.
+      if (features.words < 1 || features.words > 40 || turn.bubbles.some((bubble) => bubble.length > 220)) continue;
+      // Context: the message being answered, plus the turn before it when there is one.
+      const context = session.slice(Math.max(0, index - 2), index).map((entry) => entry.bubbles.join(" / ")).join(" // ").slice(-300);
+      if (!context || context.split(/\s+/).length > 60) continue;
+      const key = `${normalize(previous.bubbles.join(" "))}→${normalize(turn.bubbles.join(" "))}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      examples.push({ intent: classifyIntent(previous.bubbles.join(" ")), context, reply: turn.bubbles.slice(0, 4), features });
+    }
+  }
+  return examples;
+}
+
+export function buildStyleProfile(examples: StyleExample[]): StyleProfile {
+  const words = examples.map((example) => example.features.words).sort((left, right) => left - right);
+  const share = (predicate: (example: StyleExample) => boolean) => round(examples.filter(predicate).length / Math.max(1, examples.length));
+  const emojiCounts = new Map<string, number>();
+  for (const example of examples) for (const emoji of example.reply.join(" ").match(EMOJI) ?? []) emojiCounts.set(emoji, (emojiCounts.get(emoji) ?? 0) + 1);
+  const intents: Partial<Record<StyleIntent, number>> = {};
+  for (const example of examples) intents[example.intent] = (intents[example.intent] ?? 0) + 1;
+  return {
+    examples: examples.length,
+    medianReplyWords: words[Math.floor(words.length / 2)] ?? 0,
+    p90ReplyWords: words[Math.floor(words.length * 0.9)] ?? 0,
+    multiBubbleShare: share((example) => example.features.bubbles > 1),
+    emojiShare: share((example) => example.features.emoji > 0),
+    laughterShare: share((example) => example.features.laughter),
+    questionBackShare: share((example) => example.features.question),
+    lowercaseStartShare: share((example) => example.features.lowercaseStart),
+    topEmoji: [...emojiCounts].sort((left, right) => right[1] - left[1]).slice(0, 6).map(([emoji]) => emoji),
+    intents,
+  };
+}
+
+/** Turns measured statistics into plain instructions for the chat model. */
+export function describeStyleProfile(profile: StyleProfile): string {
+  const percent = (value: number) => `${Math.round(value * 100)}%`;
+  return [
+    `Real people's replies here are short: half are ${profile.medianReplyWords} words or fewer, and 9 in 10 are under ${profile.p90ReplyWords + 1} words.`,
+    `${percent(profile.multiBubbleShare)} of replies are sent as 2+ quick separate messages instead of one long one.`,
+    `${percent(profile.emojiShare)} use an emoji (most often ${profile.topEmoji.slice(0, 3).join(" ") || "none"}); ${percent(profile.laughterShare)} laugh ("😂", "lol").`,
+    `${percent(profile.questionBackShare)} end by asking something back. They react to what was said before adding anything new.`,
+  ].join(" ");
+}
+
+function normalize(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function round(value: number): number {
+  return Math.round(value * 1_000) / 1_000;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}

@@ -393,7 +393,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           ).catch(() => null);
           if (turn) {
             if (turn.action === "reply" && collectHttpUrls(text).length === 0) {
-              await say(turn.reply);
+              // Short separate bubbles, the way people text; only the first one tags in a group.
+              const bubbles = splitBubbles(turn.reply);
+              for (const [index, bubble] of bubbles.entries()) {
+                if (index === 0) await say(bubble);
+                else { answered.push(bubble); showTypingIn(); await sendText(socket, jid, bubble); }
+              }
               console.info("Sent a conversational WhatsApp reply.");
               return;
             }
@@ -653,4 +658,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function delay(milliseconds: number): Promise<void> {
   return new Promise((resolveDelay) => setTimeout(resolveDelay, milliseconds));
+}
+
+/** Splits a model reply on "---" lines into at most 3 WhatsApp messages. */
+export function splitBubbles(reply: string): string[] {
+  const parts = reply.split(/^\s*-{3,}\s*$/m).map((part) => part.trim()).filter(Boolean);
+  if (parts.length <= 3) return parts.length ? parts : [reply.trim()];
+  return [...parts.slice(0, 2), parts.slice(2).join("\n")];
 }

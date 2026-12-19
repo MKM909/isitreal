@@ -5,6 +5,7 @@ import { DeepSeekClient } from "@/agent/model";
 import { HttpBodyError, readJsonLimited } from "@/lib/http-body";
 import { isValidServiceBearer, serviceApiError } from "@/lib/service-bearer";
 import { WhatsAppChatMemory } from "@/memory/whatsapp-memory";
+import { styleGuidanceFor } from "@/style/style-store";
 import { decideConversationTurn } from "@/whatsapp/conversation";
 
 const requestSchema = z.object({
@@ -43,11 +44,12 @@ export async function POST(request: Request): Promise<Response> {
       await memory.addTurns([{ role: "user", text }, { role: "assistant", text: parsed.data.recordReply }]);
       return Response.json({ recorded: true }, { headers: { "cache-control": "no-store" } });
     }
-    const context = { ...(await memory.loadContext(text)), inProgress: parsed.data.inProgress };
+    const [loaded, style] = await Promise.all([memory.loadContext(text), styleGuidanceFor(text).catch(() => undefined)]);
+    const context = { ...loaded, inProgress: parsed.data.inProgress, style };
     const decision = await decideConversationTurn(new DeepSeekClient({ timeoutMs: 35_000 }), context, text, request.signal);
     // Save after the response so the reply isn't held up by memory writes.
     after(() => Promise.all([
-      memory.addTurns(decision.action === "reply" ? [{ role: "user", text }, { role: "assistant", text: decision.reply }] : [{ role: "user", text }]),
+      memory.addTurns(decision.action === "reply" ? [{ role: "user", text }, { role: "assistant", text: decision.reply.replace(/^\s*-{3,}\s*$/gm, "").replace(/\n{2,}/g, "\n").trim() }] : [{ role: "user", text }]),
       memory.remember(decision.remember),
       // The person told the bot in their own private chat that they clicked, paid, etc.:
       // alert their trusted contacts about that, as the portal does (only if both sides opted in).
