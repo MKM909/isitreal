@@ -26,8 +26,8 @@ function PhoneMockup({ className, screen }: PhoneMockupProps) {
           <div className="absolute -right-[3px] top-[64px] h-[46px] w-[3px] rounded-r-sm bg-[#3a3a3c] sm:top-[84px] sm:h-[56px]" />
           <div className="absolute -right-[3px] top-[122px] h-[26px] w-[3px] rounded-r-sm bg-[#3a3a3c] sm:top-[156px] sm:h-[32px]" />
 
-          <div className="relative h-full w-full rounded-[1.7rem] bg-[#18181b] p-[5px] shadow-[0_24px_50px_rgba(0,0,0,0.22)] sm:p-[6px] lg:rounded-[1.95rem] lg:p-[7px]">
-            <div className="relative h-full w-full overflow-hidden rounded-[1.4rem] bg-[#efe7dc] lg:rounded-[1.55rem]">
+          <div className="relative h-full w-full rounded-[1.3rem] bg-[#18181b] p-[5px] shadow-[0_24px_50px_rgba(0,0,0,0.22)] sm:p-[6px] lg:rounded-[1.5rem] lg:p-[7px]">
+            <div className="relative h-full w-full overflow-hidden rounded-[1rem] bg-[#efe7dc] lg:rounded-[1.1rem]">
               <Image
                 src={shot.src}
                 alt={shot.alt}
