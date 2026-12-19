@@ -151,13 +151,11 @@ export default function HomePage() {
                 <ConversationAvatar kind="ava" className="-ml-4 sm:-ml-5" />
               </li>
 
-              <li aria-label="Ava asks if you clicked the link" className="flex items-center justify-end gap-0">
-                <div className="relative z-0 max-w-[82%] rotate-1 rounded-[1.75rem] bg-white p-4 pr-8 text-left shadow-[0_2px_10px_rgba(0,0,0,0.04)] sm:max-w-[76%] sm:pr-9">
-                  <p className="text-sm leading-6 text-neutral-800 sm:text-base">
-                    Have you clicked the link already? If so, tell me what happened and I can help you protect your information.
-                  </p>
+              <li aria-label="Message from you" className="flex items-start gap-0 pt-1">
+                <ConversationAvatar kind="person" className="-mr-4 sm:-mr-5" />
+                <div className="relative max-w-[82%] rotate-1 rounded-[1.75rem] bg-[#efefef] p-4 pl-8 text-left sm:max-w-[76%] sm:pl-9">
+                  <p className="text-sm leading-6 text-neutral-800 sm:text-base">Wow, that’s a close call 😅</p>
                 </div>
-                <ConversationAvatar kind="ava" className="-ml-4 sm:-ml-5" />
               </li>
 
               <li aria-label="Ava's final response" className="flex items-start justify-end gap-0 pt-1">
@@ -168,6 +166,15 @@ export default function HomePage() {
                 </div>
                 <ConversationAvatar kind="ava" className="-ml-4 sm:-ml-5" />
               </li>
+              <li aria-label="Ava asks if you clicked the link" className="flex items-center justify-end gap-0">
+                <div className="relative z-0 max-w-[82%] -rotate-1 rounded-[1.75rem] bg-white p-4 pr-8 text-left shadow-[0_2px_10px_rgba(0,0,0,0.04)] sm:max-w-[76%] sm:pr-9">
+                  <p className="text-sm leading-6 text-neutral-800 sm:text-base">
+                    Have you clicked the link already? If so, tell me what happened and I can help you protect your information.
+                  </p>
+                </div>
+                <ConversationAvatar kind="ava" className="-ml-4 sm:-ml-5" />
+              </li>
+
             </ol>
           </div>
         </div>
