@@ -4,6 +4,35 @@ import { Check, Link2, ShieldAlert } from "lucide-react";
 const serif = { fontFamily: "var(--font-lora), Georgia, serif" };
 const sans = { fontFamily: "var(--font-inter), sans-serif" };
 
+/* Same green wavy underline as the hero's "it's real?", with more waves so a longer phrase keeps the same rhythm. */
+function squigglePath(halfCycles: number) {
+  let d = "M 0 6";
+  for (let i = 0; i < halfCycles; i++) {
+    const x = i * 12.5;
+    const y = i % 2 === 0 ? 1 : 11;
+    d += ` C ${x + 3} ${y},${x + 9} ${y},${x + 12.5} 6`;
+  }
+  return d;
+}
+
+function Squiggle({ children, halfCycles }: { children: ReactNode; halfCycles: number }) {
+  return (
+    <span className="relative inline-block text-[#00965e]">
+      {children}
+      <svg
+        className="pointer-events-none absolute overflow-visible"
+        style={{ left: "-1%", bottom: "-0.02em", width: "102%", height: "0.32em" }}
+        viewBox={`0 0 ${halfCycles * 12.5} 12`}
+        fill="none"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        <path d={squigglePath(halfCycles)} stroke="#00e676" strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </span>
+  );
+}
+
 /* ── Mini UI tiles ── */
 
 function PhishingTile() {
@@ -79,7 +108,7 @@ export function AvaFeatures() {
     <section className="bg-[#f7f7f7] px-4 pb-14 pt-6 sm:px-6 sm:pb-20 lg:px-8">
       <div className="mx-auto max-w-6xl text-center">
         <h2 className="text-4xl leading-[1.1] tracking-tight text-black sm:text-5xl lg:text-6xl" style={serif}>
-          Ava, a reliable partner
+          Ava, a <Squiggle halfCycles={30}>reliable partner</Squiggle>
           <br className="hidden sm:block" /> who checks the right places.
         </h2>
         <p className="mx-auto mt-5 max-w-md text-base leading-relaxed text-neutral-600" style={sans}>
