@@ -242,10 +242,9 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             if (collectHttpUrls(text).length > 0 && collectHttpUrls(claimToCheck).length === 0) claimToCheck = `${claimToCheck}\n${collectHttpUrls(text).join("\n")}`;
           } else {
             console.warn("Conversation memory unavailable; using the fixed reply paths.");
-            const answer = await answerStableProductQuestion(apiUrl, apiToken, text);
-            if (answer) {
-              await sendText(socket, jid, answer);
-              console.info("Sent a WhatsApp product answer.");
+            // Without the model we can't tell chat from a claim, so only check what clearly looks checkable.
+            if (!looksCheckable(text)) {
+              await sendText(socket, jid, "Sorry, I didn't quite catch that. Could you say it again? If it's a message or link you want me to check, just send it over.");
               return;
             }
             claimToCheck = text;
@@ -486,6 +485,10 @@ function isProgressEvent(value: unknown): value is { stage: string; message: str
 function isInvestigationResponse(value: unknown): value is InvestigationResponse {
   return isRecord(value) && typeof value.caseId === "string" && Array.isArray(value.claims)
     && Array.isArray(value.links) && Array.isArray(value.sources) && Array.isArray(value.advice);
+}
+
+function looksCheckable(text: string): boolean {
+  return collectHttpUrls(text).length > 0 || text.trim().split(/\s+/).length >= 12;
 }
 
 function isProductQuestionCandidate(text: string): boolean {

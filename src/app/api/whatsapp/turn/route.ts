@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { z } from "zod";
 
 import { DeepSeekClient } from "@/agent/model";
@@ -40,10 +41,11 @@ export async function POST(request: Request): Promise<Response> {
     }
     const context = await memory.loadContext(text);
     const decision = await decideConversationTurn(new DeepSeekClient({ timeoutMs: 35_000 }), context, text, request.signal);
-    await Promise.all([
+    // Save after the response so the reply isn't held up by memory writes.
+    after(() => Promise.all([
       memory.addTurns(decision.action === "reply" ? [{ role: "user", text }, { role: "assistant", text: decision.reply }] : [{ role: "user", text }]),
       memory.remember(decision.remember),
-    ]);
+    ]).then(() => undefined, (error: unknown) => console.error("WhatsApp turn save failed:", error instanceof Error ? error.message : "unknown")));
     return Response.json(
       { action: decision.action, reply: decision.reply, claimToCheck: decision.claimToCheck },
       { headers: { "cache-control": "no-store" } },

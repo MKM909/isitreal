@@ -40,8 +40,11 @@ For each new user message decide:
 Never claim you verified something you did not check. Never ask for passwords, OTPs, BVN, NIN, card or bank details.
 "remember": up to 5 short durable facts the user explicitly told you about themselves that would help later (name, city/state, preferred language, what they want help with). Never store passwords, ID numbers, bank/card details, health, religion, politics or other sensitive information. Use [] when there is nothing new.
 
-Return JSON: {"action": "reply"|"investigate", "reply": string, "claimToCheck": string, "remember": string[]}
-Example: {"action": "reply", "reply": "You're welcome! Send me anything that looks suspicious.", "claimToCheck": "", "remember": []}`;
+Answer in exactly this format (four labelled lines, REPLY last; REPLY may continue on following lines):
+ACTION: reply or investigate
+CLAIM: the self-contained claim to check, or none
+REMEMBER: facts to remember separated by " | ", or none
+REPLY: your message to the user (leave empty when ACTION is investigate)`;
 
 export function buildConversationPrompt(memory: ConversationContext, message: string): string {
   const turns = memory.turns.slice(-20).map((turn) => `${turn.role === "user" ? "User" : "You"}: ${turn.text}`).join("\n");
@@ -73,7 +76,7 @@ Rules:
 - Never repeat yourself. Never invent facts beyond the findings. If nothing could be confirmed, say so honestly in one sentence.
 - Match the user's language (English, Pidgin, Yoruba, Igbo, Hausa). Use their name if known. At most one emoji. No markdown headings.
 - Total under 90 words, split into 1 or 2 WhatsApp messages.
-Return JSON: {"messages": string[]}`;
+Write only the message text. If you want two WhatsApp messages, put a line containing only --- between them.`;
 
 const resultSchema = z.object({ messages: z.array(z.string().trim().min(1).max(1_200)).min(1).max(2) });
 
@@ -91,7 +94,7 @@ export async function writeResultReply(
     links: result.links.slice(0, 3).map((link) => ({ url: link.url, risk: link.risk, why: link.summary })),
     advice: result.advice.slice(0, 4),
   };
-  const raw = await model.generateJson({
+  const raw = await completeText(model, {
     purpose: "whatsapp_result",
     systemPrompt: RESULT_SYSTEM_PROMPT,
     userPrompt: [
@@ -103,7 +106,8 @@ export async function writeResultReply(
     maxTokens: 1_200,
     signal,
   });
-  return resultSchema.parse(raw).messages;
+  const messages = raw.split(/^\s*-{3,}\s*$/m).map((part) => part.trim()).filter(Boolean).slice(0, 2);
+  return resultSchema.parse({ messages }).messages;
 }
 
 export async function decideConversationTurn(model: ModelGateway, memory: ConversationContext, message: string, signal?: AbortSignal): Promise<ConversationDecision> {
@@ -112,14 +116,14 @@ export async function decideConversationTurn(model: ModelGateway, memory: Conver
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (signal?.aborted) break;
     try {
-      const raw = await model.generateJson({
+      const raw = await completeText(model, {
         purpose: "whatsapp_chat",
         systemPrompt: SYSTEM_PROMPT,
         userPrompt: buildConversationPrompt(memory, message),
-        maxTokens: 1_600,
+        maxTokens: 800,
         signal,
       });
-      const decision = decisionSchema.parse(raw);
+      const decision = decisionSchema.parse(parseTurnText(raw));
       if (decision.action === "reply" && !decision.reply) throw new Error("The conversation model returned an empty reply.");
       if (decision.action === "investigate" && !decision.claimToCheck) decision.claimToCheck = message;
       return decision;
@@ -128,4 +132,25 @@ export async function decideConversationTurn(model: ModelGateway, memory: Conver
     }
   }
   throw lastError instanceof Error ? lastError : new Error("The conversation model did not answer.");
+}
+
+/** Parses the labelled ACTION / CLAIM / REMEMBER / REPLY text the chat model returns. */
+export function parseTurnText(text: string): { action: string; reply: string; claimToCheck: string; remember: string[] } {
+  const field = (label: string) => text.match(new RegExp(`^\\s*\\**${label}\\**\\s*:\\s*(.*)$`, "im"))?.[1]?.trim() ?? "";
+  const replyMatch = text.match(/^\s*\**REPLY\**\s*:\s*([\s\S]*)$/im);
+  const none = (value: string) => (/^(none|n\/a|-)?\.?$/i.test(value.trim()) ? "" : value.trim());
+  const action = field("ACTION").toLowerCase().includes("investigate") ? "investigate" : "reply";
+  const reply = replyMatch ? replyMatch[1]!.trim() : (/^\s*ACTION\s*:/im.test(text) ? "" : text.trim());
+  return {
+    action,
+    reply: action === "reply" ? reply : "",
+    claimToCheck: none(field("CLAIM")),
+    remember: none(field("REMEMBER")).split("|").map((fact) => fact.trim()).filter(Boolean).slice(0, 5),
+  };
+}
+
+async function completeText(model: ModelGateway, request: Parameters<NonNullable<ModelGateway["generateText"]>>[0]): Promise<string> {
+  if (model.generateText) return model.generateText({ temperature: 0.5, ...request });
+  const raw = await model.generateJson(request);
+  return typeof raw === "string" ? raw : JSON.stringify(raw);
 }
