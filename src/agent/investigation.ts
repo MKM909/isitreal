@@ -400,13 +400,16 @@ export function createInvestigationHarness(dependencies: InvestigationDependenci
   };
 }
 
+// Shared so the search cache and the DuckDuckGo circuit breaker carry across investigations.
+const sharedWebSearch = new WebSearchService();
+
 export async function runInvestigation(
   input: InvestigationInput,
   options: InvestigationRunOptions = {},
 ): Promise<InvestigationResponse> {
   return createInvestigationHarness({
     model: new DeepSeekClient(),
-    search: new WebSearchService(),
+    search: sharedWebSearch,
     fetcher: new SafeWebFetcher(),
   }).run(input, options);
 }

@@ -31,6 +31,10 @@ export class WebSearchService {
   private readonly inFlight = new Map<string, Promise<WebSearchHit[]>>();
   private ddgQueue: Promise<void> = Promise.resolve();
   private nextDdgRequestAt = 0;
+  // Circuit breaker: DuckDuckGo often stalls or blocks data-centre IPs. After repeated failures,
+  // fail fast for a while so an investigation finishes on time instead of queueing 15s timeouts.
+  private ddgFailures = 0;
+  private ddgUnavailableUntil = 0;
 
   constructor(
     private readonly options: {
@@ -88,6 +92,25 @@ export class WebSearchService {
       }
     }
 
+    const now = this.options.now ?? Date.now;
+    if (this.ddgUnavailableUntil > now()) throw new WebSearchError("Web search is temporarily unavailable.");
+    try {
+      const results = await this.searchDuckDuckGoFallbacks(query, maxResults, signal);
+      this.ddgFailures = 0;
+      return results;
+    } catch (error) {
+      throwIfAborted(signal);
+      this.ddgFailures += 1;
+      if (this.ddgFailures >= 2) {
+        this.ddgUnavailableUntil = now() + 5 * 60_000;
+        this.ddgFailures = 0;
+        console.warn(`DuckDuckGo search failing (${error instanceof Error ? error.message : "unknown"}); pausing it for 5 minutes. Set BRAVE_SEARCH_API_KEY for reliable search.`);
+      }
+      throw error;
+    }
+  }
+
+  private async searchDuckDuckGoFallbacks(query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
     try {
       return await this.searchDuckDuckGoHtml(query, maxResults, signal);
     } catch (htmlError) {

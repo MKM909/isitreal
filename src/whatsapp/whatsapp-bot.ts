@@ -67,7 +67,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   let qrPageWriteTail: Promise<void> = Promise.resolve();
   let qrPageNoticePrinted = false;
   let queueDepth = 0;
-  let queueTail: Promise<void> = Promise.resolve();
+  // One queue per chat: messages from the same person stay in order, different people run in parallel.
+  const chatTails = new Map<string, Promise<void>>();
   let sendTail: Promise<void> = Promise.resolve();
   let lastSentAt = 0;
   const seenMessageIds = new Set<string>();
@@ -185,6 +186,11 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       seenMessageIds.add(messageId);
       if (seenMessageIds.size > 5_000) seenMessageIds.delete(seenMessageIds.values().next().value as string);
     }
+    // DMs are answered the moment they arrive; group messages are batched on the scan interval.
+    if (!isGroupJid(jid)) {
+      void processDirectMessage(socket, jid, message).catch(() => console.warn("A WhatsApp message could not be processed."));
+      return;
+    }
     if (!scanQueue.push({ socket, message })) console.warn("WhatsApp scan queue is full; a message was skipped.");
     reportStatus({ pendingMessages: scanQueue.size });
   };
@@ -205,9 +211,15 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       return;
     }
     queueDepth += 1;
-    queueTail = queueTail
+    const chatTail = (chatTails.get(jid) ?? Promise.resolve())
       .then(async () => {
         const text = parsed.text!;
+        const startedAt = Date.now();
+        // Show "typing…" straight away so the person knows the message landed.
+        const showTyping = () => { void socket.sendPresenceUpdate("composing", jid).catch(() => undefined); };
+        void socket.readMessages([message.key]).catch(() => undefined);
+        showTyping();
+        const typingTimer = setInterval(showTyping, 8_000);
         try {
           if (FORGET_COMMAND.test(text)) {
             await callServiceApi(apiUrl, apiToken, "/api/whatsapp/forget", { chatId: jid });
@@ -258,13 +270,22 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             response: result,
           }).catch(() => console.warn("The WhatsApp case could not be saved to memory."));
           console.info("Sent the final WhatsApp investigation response.");
-        } catch {
+        } catch (error) {
+          console.warn(`WhatsApp DM failed after ${Math.round((Date.now() - startedAt) / 1_000)}s: ${error instanceof Error ? error.message.slice(0, 200) : "unknown error"}`);
           await sendText(socket, jid, "I couldn’t complete the check just now. Please try again shortly, or use the Is It Real portal to submit the message.");
           console.info("Sent a WhatsApp fallback response.");
+        } finally {
+          clearInterval(typingTimer);
+          void socket.sendPresenceUpdate("paused", jid).catch(() => undefined);
+          console.info(`Answered a WhatsApp DM in ${Math.round((Date.now() - startedAt) / 1_000)}s.`);
         }
       })
       .catch(() => undefined)
-      .finally(() => { queueDepth = Math.max(0, queueDepth - 1); });
+      .finally(() => {
+        queueDepth = Math.max(0, queueDepth - 1);
+        if (chatTails.get(jid) === chatTail) chatTails.delete(jid);
+      });
+    chatTails.set(jid, chatTail);
   };
 
   const stop = () => {
@@ -352,7 +373,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   }
 
   activeSocket?.end(undefined);
-  await queueTail.catch(() => undefined);
+  await Promise.allSettled([...chatTails.values()]);
   await sendTail.catch(() => undefined);
   process.removeListener("SIGINT", stop);
   process.removeListener("SIGTERM", stop);

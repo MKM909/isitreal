@@ -110,3 +110,20 @@ test("a cancelled queued DuckDuckGo search does not let later work overtake the 
   assert.equal((await third)[0]?.title, "Third result");
   assert.equal(requestCount, 2);
 });
+
+test("pauses DuckDuckGo after repeated failures so later searches fail fast", async () => {
+  let calls = 0;
+  const search = new WebSearchService({
+    braveApiKey: "",
+    duckDuckGoMinIntervalMs: 0,
+    fetchImpl: async () => { calls += 1; throw Object.assign(new Error("timeout"), { name: "TimeoutError" }); },
+  });
+  const quiet = console.warn; console.warn = () => undefined;
+  try {
+    await assert.rejects(search.search("first query"));
+    await assert.rejects(search.search("second query"));
+    const callsBefore = calls;
+    await assert.rejects(search.search("third query"));
+    assert.equal(calls, callsBefore, "the paused provider must not be called");
+  } finally { console.warn = quiet; }
+});
