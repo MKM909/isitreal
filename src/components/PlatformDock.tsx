@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { siteConfig } from "@/lib/site-config";
 
@@ -69,35 +69,97 @@ function XIcon() {
   );
 }
 
-/* ── Rotating app slot ── */
+function MessengerIcon() {
+  return (
+    <svg viewBox="0 0 64 64" className="h-full w-full" aria-hidden>
+      <defs>
+        <radialGradient id="ms-bg" cx="0.2" cy="1" r="1.2">
+          <stop offset="0" stopColor="#0a7cff" />
+          <stop offset="0.6" stopColor="#a033ff" />
+          <stop offset="0.9" stopColor="#ff5280" />
+          <stop offset="1" stopColor="#ff7061" />
+        </radialGradient>
+      </defs>
+      <rect width="64" height="64" rx="14" fill="url(#ms-bg)" />
+      <path d="M32 13c-10.7 0-19 7.8-19 18.4 0 5.5 2.3 10.3 6 13.6v6.1c0 .9.9 1.4 1.7 1.1l6.1-2.7c1.7.5 3.4.7 5.2.7 10.7 0 19-7.8 19-18.4S42.7 13 32 13Z" fill="#fff" />
+      <path d="m20.6 36.8 5.6-8.9c.9-1.4 2.8-1.8 4.1-.8l4.4 3.3c.4.3 1 .3 1.4 0l6-4.5c.8-.6 1.8.3 1.3 1.2l-5.6 8.9c-.9 1.4-2.8 1.8-4.1.8l-4.4-3.3c-.4-.3-1-.3-1.4 0l-6 4.5c-.8.6-1.8-.3-1.3-1.2Z" fill="url(#ms-bg)" />
+    </svg>
+  );
+}
+
+/* ── Dock: four apps with macOS-style magnification; the first slot rotates ── */
 
 type App = { name: string; status: string; icon: ReactNode };
 
-const APPS: App[] = [
-  { name: "WhatsApp", status: "Live now", icon: <WhatsAppIcon /> },
+const WHATSAPP: App = { name: "WhatsApp", status: "Live now", icon: <WhatsAppIcon /> };
+const NEXT_IN_SLOT: App = { name: "Messenger", status: "Coming next", icon: <MessengerIcon /> };
+const COMING: App[] = [
   { name: "Instagram", status: "Coming next", icon: <InstagramIcon /> },
   { name: "Telegram", status: "Coming next", icon: <TelegramIcon /> },
   { name: "X", status: "Coming next", icon: <XIcon /> },
 ];
 
-const TODAY_MS = 5000; // WhatsApp holds for 5 seconds
-const NEXT_MS = 1800; // each "coming next" app holds this long
+const HOLD_MS = 5000; // each state of the rotating slot holds this long
+
+const BASE = 60;
+const PEAK = 92;
+const REACH = 150;
+
+function sizeFor(distance: number | null) {
+  if (distance === null) return BASE;
+  const t = Math.max(0, 1 - Math.abs(distance) / REACH);
+  return BASE + (PEAK - BASE) * (0.5 - 0.5 * Math.cos(Math.PI * t));
+}
+
+/** WhatsApp slides up and out while Messenger slides up from below; then the reverse, always moving upward. */
+function RotatingIcon({ isToday, hasRotated }: { isToday: boolean; hasRotated: boolean }) {
+  return (
+    <>
+      {[WHATSAPP, NEXT_IN_SLOT].map((app, i) => {
+        const shown = (i === 0) === isToday;
+        const animation = !hasRotated
+          ? undefined
+          : shown
+            ? "dock-slot-in 500ms cubic-bezier(0.22,1,0.36,1) both"
+            : "dock-slot-out 500ms cubic-bezier(0.22,1,0.36,1) both";
+        return (
+          <span
+            key={`${app.name}-${isToday}`}
+            className="absolute inset-0 motion-reduce:!animate-none"
+            style={{ animation, transform: !hasRotated && !shown ? "translateY(110%)" : undefined }}
+            aria-hidden
+          >
+            {app.icon}
+          </span>
+        );
+      })}
+    </>
+  );
+}
 
 export function PlatformDock() {
-  const [index, setIndex] = useState(0);
-  const [previous, setPrevious] = useState<number | null>(null);
-  const [hovered, setHovered] = useState(false);
-  const isToday = index === 0;
+  const [isToday, setIsToday] = useState(true);
+  const [hasRotated, setHasRotated] = useState(false);
+  const [mouseX, setMouseX] = useState<number | null>(null);
+  const iconRefs = useRef<(HTMLLIElement | null)[]>([]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      setPrevious(index);
-      setIndex((index + 1) % APPS.length);
-    }, isToday ? TODAY_MS : NEXT_MS);
+      setHasRotated(true);
+      setIsToday((today) => !today);
+    }, HOLD_MS);
     return () => clearTimeout(timer);
-  }, [index, isToday]);
+  }, [isToday]);
 
-  const current = APPS[index];
+  function distanceTo(index: number) {
+    const el = iconRefs.current[index];
+    if (mouseX === null || !el) return null;
+    const rect = el.getBoundingClientRect();
+    return mouseX - (rect.left + rect.width / 2);
+  }
+
+  const slotApp = isToday ? WHATSAPP : NEXT_IN_SLOT;
+  const slots = [slotApp, ...COMING];
 
   return (
     <section className="bg-[#f7f7f7] px-4 pb-20 pt-16 text-center sm:px-6 sm:pb-28 sm:pt-24 lg:px-8">
@@ -108,7 +170,7 @@ export function PlatformDock() {
       <p className="mx-auto mt-6 max-w-md text-base leading-relaxed text-[#6c6b6b] sm:text-[17px]" style={sans}>
         Ava works through WhatsApp today.
         <br />
-        Instagram, Telegram and X come next.
+        Instagram, Telegram, X and more come next.
       </p>
       <a
         href={siteConfig.whatsappUrl}
@@ -126,37 +188,39 @@ export function PlatformDock() {
       </a>
 
       <div className="mt-14 sm:mt-16">
-        <div
-          className="group relative mx-auto flex w-max flex-col items-center rounded-[1.6rem] bg-[#ececec] p-3"
-          onMouseEnter={() => setHovered(true)}
-          onMouseLeave={() => setHovered(false)}
+        <ul
+          aria-label="Where Ava works"
+          onMouseMove={(event) => setMouseX(event.clientX)}
+          onMouseLeave={() => setMouseX(null)}
+          className="mx-auto flex h-[84px] w-max items-end gap-3 rounded-[1.6rem] bg-[#ececec] px-3 pb-3 sm:gap-4"
         >
-          <span className="pointer-events-none absolute -top-9 whitespace-nowrap rounded-md bg-white/95 px-2 py-1 text-[11px] font-medium text-neutral-700 opacity-0 shadow-sm ring-1 ring-black/5 transition-opacity duration-150 group-hover:opacity-100" style={sans}>
-            {current.name} · {current.status}
-          </span>
-          {/* Fixed window: the outgoing icon slides up and out, the next slides up from below. */}
-          <span
-            className={`relative block h-[64px] w-[64px] overflow-hidden rounded-[22%] shadow-[0_2px_6px_rgba(0,0,0,0.12)] transition-transform duration-200 ease-out ${hovered ? "scale-125" : ""}`}
-            role="img"
-            aria-label={`${current.name}: ${current.status}`}
-            aria-live="polite"
-          >
-            {APPS.map((app, i) => {
-              const state = i === index ? "current" : i === previous ? "leaving" : "waiting";
-              return (
-                <span
-                  key={app.name}
-                  className={`absolute inset-0 ${state === "waiting" ? "" : "transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"}`}
-                  style={{ transform: state === "current" ? "translateY(0)" : state === "leaving" ? "translateY(-110%)" : "translateY(110%)" }}
-                  aria-hidden
-                >
-                  {app.icon}
+          {slots.map((app, index) => {
+            const size = sizeFor(distanceTo(index));
+            const rotating = index === 0;
+            return (
+              <li
+                key={rotating ? "slot" : app.name}
+                ref={(el) => {
+                  iconRefs.current[index] = el;
+                }}
+                className="group relative flex flex-col items-center"
+              >
+                <span className="pointer-events-none absolute -top-9 whitespace-nowrap rounded-md bg-white/95 px-2 py-1 text-[11px] font-medium text-neutral-700 opacity-0 shadow-sm ring-1 ring-black/5 transition-opacity duration-150 group-hover:opacity-100" style={sans}>
+                  {app.name} · {app.status}
                 </span>
-              );
-            })}
-          </span>
-          <span className={`mt-1.5 h-1 w-1 rounded-full transition-colors duration-500 ${isToday ? "bg-neutral-500" : "bg-transparent"}`} aria-hidden />
-        </div>
+                <span
+                  className={`relative block overflow-hidden rounded-[22%] shadow-[0_2px_6px_rgba(0,0,0,0.12)] transition-[width,height] duration-100 ease-out ${rotating ? "" : "grayscale-[35%] opacity-80"}`}
+                  style={{ width: size, height: size }}
+                  role="img"
+                  aria-label={`${app.name}: ${app.status}`}
+                >
+                  {rotating ? <RotatingIcon isToday={isToday} hasRotated={hasRotated} /> : app.icon}
+                </span>
+                <span className={`absolute -bottom-2 h-1 w-1 rounded-full transition-colors duration-500 ${rotating && isToday ? "bg-neutral-500" : "bg-transparent"}`} aria-hidden />
+              </li>
+            );
+          })}
+        </ul>
       </div>
     </section>
   );
