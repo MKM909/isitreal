@@ -1,0 +1,369 @@
+import { findElements, getAttribute, getText, hasClass, parseHtml } from "./html";
+
+export type SearchProvider = "brave" | "duckduckgo";
+
+export interface WebSearchHit {
+  title: string;
+  url: string;
+  description: string;
+  provider: SearchProvider;
+}
+
+export interface WebSearchOptions {
+  maxResults?: number;
+  signal?: AbortSignal;
+}
+
+export class WebSearchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WebSearchError";
+  }
+}
+
+interface CachedSearch {
+  createdAt: number;
+  results: WebSearchHit[];
+}
+
+export class WebSearchService {
+  private readonly cache = new Map<string, CachedSearch>();
+  private readonly inFlight = new Map<string, Promise<WebSearchHit[]>>();
+  private ddgQueue: Promise<void> = Promise.resolve();
+  private nextDdgRequestAt = 0;
+
+  constructor(
+    private readonly options: {
+      braveApiKey?: string;
+      fetchImpl?: typeof fetch;
+      now?: () => number;
+      sleep?: (milliseconds: number) => Promise<void>;
+      duckDuckGoMinIntervalMs?: number;
+      cacheTtlMs?: number;
+      timeoutMs?: number;
+      maxResponseBytes?: number;
+    } = {},
+  ) {}
+
+  async search(query: string, options: WebSearchOptions = {}): Promise<WebSearchHit[]> {
+    throwIfAborted(options.signal);
+    const normalizedQuery = normalizeQuery(query);
+    const maxResults = Math.min(10, Math.max(1, Math.floor(options.maxResults ?? 10)));
+    const key = `${normalizedQuery}\u0000${maxResults}`;
+    const now = this.options.now ?? Date.now;
+    const cached = this.cache.get(key);
+    if (cached && now() - cached.createdAt <= (this.options.cacheTtlMs ?? 300_000)) {
+      return cached.results;
+    }
+
+    // An investigation's cancellation must not abort a coalesced request for another caller.
+    if (options.signal) {
+      const results = await this.searchUncached(normalizedQuery, maxResults, options.signal);
+      this.cache.set(key, { results, createdAt: now() });
+      return results;
+    }
+
+    const pending = this.inFlight.get(key);
+    if (pending) return pending;
+
+    const search = this.searchUncached(normalizedQuery, maxResults)
+      .then((results) => {
+        this.cache.set(key, { results, createdAt: now() });
+        return results;
+      })
+      .finally(() => this.inFlight.delete(key));
+    this.inFlight.set(key, search);
+    return search;
+  }
+
+  private async searchUncached(query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
+    throwIfAborted(signal);
+    const braveApiKey = this.options.braveApiKey ?? process.env.BRAVE_SEARCH_API_KEY;
+    if (braveApiKey?.trim()) {
+      try {
+        return await this.searchBrave(query, maxResults, braveApiKey.trim(), signal);
+      } catch {
+        throwIfAborted(signal);
+        // Forge falls back to DuckDuckGo when Brave is missing or unavailable.
+      }
+    }
+
+    try {
+      return await this.searchDuckDuckGoHtml(query, maxResults, signal);
+    } catch (htmlError) {
+      throwIfAborted(signal);
+      if (isBlockedError(htmlError)) throw htmlError;
+      try {
+        return await this.searchDuckDuckGoLite(query, maxResults, signal);
+      } catch (liteError) {
+        throwIfAborted(signal);
+        if (isBlockedError(liteError)) throw liteError;
+        throw new WebSearchError("Web search is temporarily unavailable.");
+      }
+    }
+  }
+
+  private async searchBrave(query: string, maxResults: number, apiKey: string, signal?: AbortSignal): Promise<WebSearchHit[]> {
+    const url = new URL("https://api.search.brave.com/res/v1/web/search");
+    url.searchParams.set("q", query);
+    url.searchParams.set("count", String(maxResults));
+    const body = await this.getText(url, {
+      accept: "application/json",
+      "x-subscription-token": apiKey,
+    }, signal);
+
+    let data: unknown;
+    try {
+      data = JSON.parse(body) as unknown;
+    } catch {
+      throw new WebSearchError("Brave Search returned invalid JSON.");
+    }
+
+    const records = (data as { web?: { results?: unknown } })?.web?.results;
+    if (!Array.isArray(records)) throw new WebSearchError("Brave Search returned no results.");
+
+    return cleanResults(
+      records.map((item) => {
+        const result = isRecord(item) ? item : {};
+        return {
+          title: asString(result.title),
+          url: asString(result.url),
+          description: asString(result.description),
+          provider: "brave" as const,
+        };
+      }),
+      maxResults,
+    );
+  }
+
+  private async searchDuckDuckGoHtml(query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
+    const body = await this.postDuckDuckGo(
+      "https://html.duckduckgo.com/html/",
+      query,
+      signal,
+    );
+    return parseDuckDuckGoHtml(body, "html", maxResults);
+  }
+
+  private async searchDuckDuckGoLite(query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
+    const body = await this.postDuckDuckGo(
+      "https://lite.duckduckgo.com/lite/",
+      query,
+      signal,
+    );
+    return parseDuckDuckGoHtml(body, "lite", maxResults);
+  }
+
+  private async postDuckDuckGo(endpoint: string, query: string, signal?: AbortSignal): Promise<string> {
+    return this.queueDuckDuckGo(async () => {
+      const response = await this.fetchWithTimeout(endpoint, {
+        method: "POST",
+        headers: {
+          accept: "text/html,application/xhtml+xml",
+          "accept-language": "en-US,en;q=0.9",
+          "content-type": "application/x-www-form-urlencoded",
+          "user-agent": "IsItReal WebSearch/1.0",
+        },
+        body: new URLSearchParams({ q: query }),
+      }, signal);
+      if (response.status === 403 || response.status === 429) {
+        throw new WebSearchError("DuckDuckGo blocked or rate limited this request.");
+      }
+      if (response.status === 202 || response.status === 408 || response.status === 425 || response.status >= 500) {
+        throw new WebSearchError("DuckDuckGo search is temporarily unavailable.");
+      }
+      if (!response.ok) throw new WebSearchError(`DuckDuckGo returned HTTP ${response.status}.`);
+
+      const html = await readTextLimited(response, this.options.maxResponseBytes ?? 2_000_000);
+      const normalized = html.toLowerCase();
+      if (["captcha", "you have been blocked", "access denied", "unusual traffic"].some((signal) => normalized.includes(signal))) {
+        throw new WebSearchError("DuckDuckGo blocked this request.");
+      }
+      return html;
+    }, signal);
+  }
+
+  private async queueDuckDuckGo<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    throwIfAborted(signal);
+    const previous = this.ddgQueue;
+    let release!: () => void;
+    this.ddgQueue = new Promise<void>((resolve) => { release = resolve; });
+    let started = false;
+
+    try {
+      await waitForSignal(previous, signal);
+      started = true;
+      throwIfAborted(signal);
+      const interval = this.options.duckDuckGoMinIntervalMs ?? 750;
+      const now = this.options.now ?? Date.now;
+      const waitMs = Math.max(0, this.nextDdgRequestAt - now());
+      if (waitMs > 0) await sleepWithSignal(waitMs, signal, this.options.sleep ?? defaultSleep);
+      throwIfAborted(signal);
+      this.nextDdgRequestAt = now() + interval;
+      return await work();
+    } finally {
+      if (!started && signal?.aborted) void previous.then(release, release);
+      else release();
+    }
+  }
+
+  private async getText(url: URL, headers: HeadersInit, signal?: AbortSignal): Promise<string> {
+    const response = await this.fetchWithTimeout(url, { method: "GET", headers }, signal);
+    if (!response.ok) throw new WebSearchError(`Search provider returned HTTP ${response.status}.`);
+    return readTextLimited(response, this.options.maxResponseBytes ?? 2_000_000);
+  }
+
+  private async fetchWithTimeout(input: string | URL, init: RequestInit, signal?: AbortSignal): Promise<Response> {
+    try {
+      return await (this.options.fetchImpl ?? fetch)(input, {
+        ...init,
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(this.options.timeoutMs ?? 15_000)])
+          : AbortSignal.timeout(this.options.timeoutMs ?? 15_000),
+        redirect: "error",
+      });
+    } catch (error) {
+      throwIfAborted(signal);
+      if (error instanceof WebSearchError) throw error;
+      throw new WebSearchError(error instanceof Error && error.name === "TimeoutError"
+        ? "Web search timed out."
+        : "No internet connection is available.");
+    }
+  }
+}
+
+export function normalizeQuery(query: string): string {
+  const normalized = query.trim().replace(/[\u0000-\u001f\u007f]/g, "");
+  if (normalized.length < 2) throw new WebSearchError("The web search query is too short.");
+  return normalized.slice(0, 450);
+}
+
+function parseDuckDuckGoHtml(html: string, route: "html" | "lite", maxResults: number): WebSearchHit[] {
+  const document = parseHtml(html);
+  const results: WebSearchHit[] = [];
+  const rows = findElements(document, (element) => route === "html"
+    ? hasClass(element, "result")
+    : element.tagName === "tr");
+
+  for (const row of rows) {
+    if (results.length >= maxResults) break;
+    const link = findElements(row, (element) => element.tagName === "a" &&
+      (route === "html" ? hasClass(element, "result__a") : hasClass(element, "result-link")))[0];
+    const title = link ? getText(link).trim() : "";
+    const href = link ? getAttribute(link, "href") ?? "" : "";
+    if (!title || !href) continue;
+
+    const url = decodeDuckDuckGoUrl(href, route);
+    if (!url) continue;
+    const descriptionElement = findElements(row, (element) => hasClass(element, route === "html" ? "result__snippet" : "result-snippet"))[0];
+    const description = descriptionElement ? getText(descriptionElement).trim() : "";
+    results.push({ title, url, description, provider: "duckduckgo" });
+  }
+
+  const cleaned = cleanResults(results, maxResults);
+  if (cleaned.length === 0) throw new WebSearchError("DuckDuckGo returned no usable results.");
+  return cleaned;
+}
+
+function decodeDuckDuckGoUrl(value: string, route: "html" | "lite"): string | undefined {
+  try {
+    const parsed = new URL(value, route === "html"
+      ? "https://html.duckduckgo.com"
+      : "https://lite.duckduckgo.com");
+    const unwrapped = parsed.searchParams.get("uddg");
+    const candidate = unwrapped ?? parsed.toString();
+    const url = new URL(candidate);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function cleanResults(results: WebSearchHit[], maxResults: number): WebSearchHit[] {
+  const seen = new Set<string>();
+  const cleaned: WebSearchHit[] = [];
+  for (const result of results) {
+    const title = result.title.trim();
+    let url: URL;
+    try { url = new URL(result.url); } catch { continue; }
+    if (!title || (url.protocol !== "http:" && url.protocol !== "https:") || !url.hostname || url.username || url.password) continue;
+    url.hash = "";
+    const normalizedUrl = url.toString();
+    if (seen.has(normalizedUrl)) continue;
+    seen.add(normalizedUrl);
+    cleaned.push({
+      title: title.slice(0, 500),
+      url: normalizedUrl,
+      description: result.description.trim().slice(0, 3000),
+      provider: result.provider,
+    });
+    if (cleaned.length >= maxResults) break;
+  }
+  return cleaned;
+}
+
+async function readTextLimited(response: Response, maxBytes: number): Promise<string> {
+  const declaredSize = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declaredSize) && declaredSize > maxBytes) {
+    throw new WebSearchError("Search provider returned an oversized response.");
+  }
+  if (!response.body) return "";
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new WebSearchError("Search provider returned an oversized response.");
+    }
+    chunks.push(value);
+  }
+  const joined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { joined.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder().decode(joined);
+}
+
+function isBlockedError(error: unknown): boolean {
+  return error instanceof WebSearchError && /blocked|rate limited/i.test(error.message);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function asString(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function defaultSleep(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw signal.reason ?? new Error("The search was cancelled.");
+}
+
+function waitForSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  throwIfAborted(signal);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error("The search was cancelled."));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
+function sleepWithSignal(
+  milliseconds: number,
+  signal: AbortSignal | undefined,
+  sleep: (duration: number) => Promise<void>,
+): Promise<void> {
+  return waitForSignal(sleep(milliseconds), signal);
+}

@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono, Instrument_Serif, Inter, Poppins } from "next/font/google";
+import { Geist, Geist_Mono, Instrument_Serif, Inter, Lora, Poppins } from "next/font/google";
 import "./globals.css";
 import { Navigation } from "../components/Navigation";
 import { ConsentBanner } from "../components/legal/ConsentBanner";
@@ -20,6 +20,12 @@ const instrumentSerif = Instrument_Serif({
   variable: "--font-display",
   subsets: ["latin"],
   weight: "400",
+});
+
+const lora = Lora({
+  variable: "--font-lora",
+  subsets: ["latin"],
+  weight: "variable",
 });
 
 const inter = Inter({
@@ -70,7 +76,7 @@ export default function RootLayout({
   const umamiWebsiteId = process.env.NEXT_PUBLIC_UMAMI_WEBSITE_ID;
 
   return (
-    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} ${instrumentSerif.variable} ${inter.variable} ${poppins.variable} h-full antialiased`}>
+    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} ${instrumentSerif.variable} ${lora.variable} ${inter.variable} ${poppins.variable} h-full antialiased`}>
       <head>
         <link rel="manifest" href="/manifest.json" />
         <meta name="theme-color" content="#ffffff" />

@@ -11,7 +11,7 @@ This is one TypeScript/Next.js codebase for the portal and the agent harness.
 - **Supabase:** User accounts and persistent investigation memory. The graph memory will use Postgres tables for nodes and edges, with `pgvector` for semantic retrieval.
 - **DeepSeek:** The reasoning model used by the investigation harness.
 
-The current starter contains the reference project's landing page code copied as-is, before product adaptation, plus shared TypeScript contracts. This means the landing page still has the reference product's copy, branding, assets, and links. The WhatsApp worker and memory integration are the next implementation slices; the repository does not yet connect to external services.
+The root landing page remains the supplied reference design copied as-is, before product adaptation. It still has the reference product's copy, branding, assets, and links. The new portal foundation is separate at `/portal` so the reference landing page stays untouched.
 
 ## Local setup
 
@@ -21,10 +21,12 @@ cp .env.example .env.local
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). Landing-page links currently remain exactly as they are in the reference page and will be adapted in a later pass.
+Open [http://localhost:3000](http://localhost:3000). For the portal, first configure Supabase and apply [`supabase/migrations/202612190001_initial_memory.sql`](supabase/migrations/202612190001_initial_memory.sql), then open `/portal/sign-in`.
+
+See [`docs/agent-harness.md`](docs/agent-harness.md) for setup steps, current endpoint behavior, memory boundaries, and features that are not connected yet.
 
 Keep `.env.local` out of Git. Supabase secret keys and the DeepSeek API key belong only in server-side or Render environment settings; they must never use a `NEXT_PUBLIC_` prefix.
 
 ## Deployment direction
 
-Connect this repository to Vercel as a Next.js project. Connect the same repository to Render later as a Background Worker, with its own build/start commands and server-only environment variables. The Baileys socket will run in the Render worker, not inside a Next.js request handler.
+Connect this repository to Vercel as a Next.js project. Connect the same repository to Render later as a Background Worker, with its own build/start commands and server-only environment variables. The portal case API and current agent routes run in Next.js; the Baileys socket will run in the Render worker, not inside a Next.js request handler.

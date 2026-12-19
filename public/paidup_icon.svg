@@ -1,6 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="110 140 804 660" width="804" height="660" xmlns:c2pa="http://c2pa.org/manifest">
-  <rect width="1024" height="1024" fill="#ffffff"/>
-  <g fill="none" stroke="#000" stroke-width="20" stroke-linecap="round" stroke-linejoin="round">
+  <g fill="none" stroke="#393737" stroke-width="20" stroke-linecap="round" stroke-linejoin="round">
 
     <!-- Hat crown (left bump hooks into the dent, right bump branches from it) -->
     <path d="M379 292 C390 240 405 200 425 180 C440 165 460 165 478 170 C495 176 515 188 536 192"/>
@@ -46,7 +45,7 @@
   </g>
 
   <!-- Pupils -->
-  <g fill="#000">
+  <g fill="#393737">
     <circle cx="392" cy="518" r="31"/>
     <circle cx="640" cy="519" r="31"/>
   </g>

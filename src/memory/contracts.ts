@@ -16,7 +16,9 @@ export type MemoryNodeType =
   | "source"
   | "evidence"
   | "finding"
-  | "reported_action";
+  | "reported_action"
+  | "conversation"
+  | "preference";
 
 export interface MemoryNode {
   id: string;
@@ -36,4 +38,17 @@ export interface MemoryEdge {
   sourceEvidenceId?: string;
   confidence?: number;
   createdAt: string;
+}
+
+export interface RetrievedMemory {
+  id: string;
+  scopeId: string;
+  caseId: string | null;
+  type: MemoryNodeType;
+  label: string;
+  content: string;
+  properties: Record<string, unknown>;
+  relevance: number;
+  createdAt: string;
+  graphDepth: 0 | 1;
 }

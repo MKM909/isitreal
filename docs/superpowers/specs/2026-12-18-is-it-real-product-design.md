@@ -168,7 +168,7 @@ The user's direction is that the graph should remember what the agent is given s
 - Subagent assignments, progress events, tool results, limitations, and timestamps needed to explain how a conclusion was reached.
 - User-approved preferences such as language, location, topics, alert settings, and trusted contacts.
 
-Large binary image content may live in protected object storage, with a durable reference and extracted text represented in the graph. The exact graph database, object store, and vector-index providers remain implementation choices.
+Large binary image content is stored in Cloudinary as an `authenticated` asset. The graph/database stores the private asset public ID, content type, size, digest, extracted text, and case relationship; it does not store a public delivery URL. Portal uploads are limited to PNG, JPEG, or WebP screenshots up to 4 MB to fit the default Vercel Function request limit. DeepSeek Flash transcribes visible text and treats all screenshot contents as untrusted evidence. Case deletion removes the Cloudinary asset before deleting its case records.
 
 ### Conceptual graph entities
 
@@ -189,11 +189,23 @@ Information does not flow from personal to family, group, or community scope jus
 
 The v1 retention default is persistent storage until the user deletes a case or account. Deleting a case removes its original submission, attachments, personal graph edges, and accessible conversation history. If the user separately opted into community contribution, the product must either remove the derived signal too or explain before contribution that a minimized, de-identified signal can remain; the initial implementation should remove it to keep deletion understandable. The portal should let users review and delete cases, edit preferences, manage trusted contacts, and change alert and sharing settings. Export format can be settled during implementation.
 
+### V1 storage and retrieval implementation
+
+Use Supabase Postgres as the canonical store. Represent the graph with scoped `memory_nodes` and `memory_edges` tables, retain source and time provenance on derived records, and keep original submissions on owner-only case records. Supabase Auth owns account identity. The portal uses the signed-in user's client under row-level security; a server secret key is reserved for the global generic-product fact cache and must never reach the browser.
+
+The retrieval path resolves the caller's accepted scopes before searching. It retrieves the exact case when the user names one, combines Postgres full-text search with pgvector similarity using reciprocal-rank fusion, and expands at most one graph hop in the same authorized scopes. The model receives a compact, dated evidence set with source references. Follow-ups about current or changing information require a fresh investigation. If embeddings are unavailable, retrieval falls back to full-text search.
+
+The first embedding adapter targets an OpenAI-compatible API with 1,024-dimensional vectors. `Qwen/Qwen3-Embedding-0.6B` is the current configurable default; benchmark it against BGE-M3 using Nigerian English, Pidgin, spelling variation, and local-language examples before treating the provider choice as final.
+
+### Semantic context cache
+
+Use a semantic context cache only for stable, stateless product questions. Never serve an investigation verdict, link/phishing assessment, personalized advice, or current fact from this cache. Entries are partitioned by intent and product-knowledge version, expire after 24 hours by default, and use a conservative semantic threshold plus lexical-anchor agreement. The v1 threshold is 0.975 cosine similarity with a database floor of 0.96; entries with mismatched intent, stale knowledge version, expired TTL, insufficient lexical overlap, or missing fact coverage are cache misses. Store only canonical fact IDs and allowlisted generic topic anchors, not generated answers, raw questions, or account identity. Each request receives a newly generated response based on the current question and the smallest sufficient set of canonical facts.
+
 ## 10. Trusted contacts and family alerts
 
-Users can add trusted contacts during onboarding or later. Alert configuration should define which people receive which event types. The person whose cases are monitored must know and consent to the arrangement.
+Users can add trusted contacts during onboarding or later. Invitations use a one-time, seven-day link tied to the invited email; only a signed-in account using that email can accept. Alert configuration defines which people receive which event types. The monitored user selects which alerts they want to send, and the invited contact separately selects which alerts they agree to receive.
 
-**Recommended setup:** the monitored user explicitly enables alerts, invites a trusted contact, and the contact accepts. The monitored user can revoke the connection. Adding a contact does not expose past cases automatically; alerts begin from the configured start point.
+**Recommended setup:** the monitored user explicitly enables alert types, invites a trusted contact, and the contact accepts or declines each alert type. The monitored user can revoke the connection by removing the contact. Adding a contact does not expose past cases automatically; alerts begin from the configured start point. The portal currently asks the inviter to share the one-time link themselves; no email service is configured. In-app portal alerts are the initial delivery channel.
 
 ### Alert sequence
 
@@ -203,7 +215,7 @@ Example:
 
 > Beatrice forwarded a grant offer asking for her BVN. I checked the linked site and relevant official sources and found strong signs it was a scam. I warned her not to enter her details. View the check.
 
-**Alert 2 — reported interaction and support:** If Beatrice later tells the agent she clicked the link, submitted details, or sent money, send a follow-up alert with what she reported and what advice the agent gave. Do not infer the interaction.
+**Alert 2 — reported interaction and support:** If Beatrice later tells the agent she clicked the link, submitted details, or sent money, send a follow-up alert with what she reported and what advice the agent gave. The portal requires the sender to explicitly select the reported action in a separate structured field; forwarded message text alone does not count as a report. Do not infer the interaction.
 
 Example:
 
@@ -248,6 +260,9 @@ The current user-selected stack is:
 - **WhatsApp integration:** Baileys v6 with a spare number.
 - **Model:** DeepSeek V4 Flash, using the user's API access.
 - **Memory:** Graph-based RAG, with persistent storage suitable for user, group, and community scopes.
+- **V1 graph store:** Supabase Postgres node/edge tables, full-text search, and pgvector, with row-level policies enforcing scope access.
+- **Embedding model:** A separate configurable embedding endpoint; use 1,024 dimensions and benchmark Qwen3-Embedding-0.6B against BGE-M3 on Nigerian-language examples.
+- **Semantic cache:** A versioned, short-TTL cache for stable general product questions only. Current claims and phishing decisions always require fresh evidence.
 - **Application hosting:** Render.
 - **Web product:** Portal and landing page adapted from the user's supplied design.
 - **Later improvement:** Fine-tuning after collecting reviewed, appropriate training examples.
@@ -326,6 +341,11 @@ Maintain a build log for the hackathon's agent-workflow requirement: agent used,
 - Persist cases until user deletion, and remove their derived community signals in the initial implementation.
 - Require consent from both the monitored user and trusted contact; require visible admin activation for group monitoring.
 - Require direct high-severity evidence or independent corroboration for alerts; report volume alone is not a verdict.
+- Use a personal scope for portal cases. Family, group, and community records remain distinct scopes; family access is summary-only, and community access/contribution requires explicit opt-in.
+- Use a cookie-based Supabase Auth session in Next.js and enforce owner/scope access in Postgres RLS. Store no personal submissions in the global semantic context cache.
+- Store screenshot originals as Cloudinary authenticated assets; keep only the asset ID and OCR text linked to the private case in Postgres. A family alert never includes the asset ID or original image.
+- Deliver trusted-contact alerts to the portal inbox after both sides consent. The later Baileys integration may add WhatsApp delivery after the local session is verified and safely moved to Render; use queued, paced replies with visible opt-out.
+- Set semantic context-cache TTL to 24 hours by default, cap it at 24 hours, invalidate by product-knowledge version, and require high embedding similarity, lexical-anchor agreement, and fact coverage.
 
 ## 19. Superseded source requirements
 

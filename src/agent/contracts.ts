@@ -21,12 +21,16 @@ export type LinkRisk =
 export type ConfidenceLevel = "low" | "medium" | "high";
 
 export interface EvidenceSource {
+  id?: string;
   url: string;
+  domain?: string;
   title?: string;
   publisher?: string;
   checkedAt: string;
   evidenceSummary: string;
-  sourceType: "official" | "news" | "reputation" | "page_content" | "other";
+  sourceType: "official" | "fact_check" | "news" | "reputation" | "page_content" | "other";
+  provider?: string;
+  retrieval?: "search_snippet" | "page_content" | "reputation_result";
 }
 
 export interface ConfidenceAssessment {
@@ -39,12 +43,16 @@ export interface ConfidenceAssessment {
 
 export interface InvestigatorResult {
   investigator: string;
+  targetClaim?: string;
+  targetUrl?: string;
   status: "complete" | "partial" | "failed";
   summary: string;
   claimFinding?: ClaimFinding;
   linkRisk?: LinkRisk;
   confidence: ConfidenceAssessment;
   sources: EvidenceSource[];
+  evidenceSourceIds?: string[];
+  redirects?: string[];
   evidence: string[];
   recommendedNextChecks: string[];
 }
@@ -55,4 +63,48 @@ export interface InvestigationProgressEvent {
   stage: string;
   message: string;
   createdAt: string;
+}
+
+export interface InvestigationInput {
+  text: string;
+  urls?: string[];
+  language?: string;
+  region?: string;
+  explanationDetail?: "brief" | "balanced" | "detailed";
+  reportedAction?: "none" | "clicked_link" | "entered_personal_info" | "shared_code" | "paid_money";
+}
+
+export interface ClaimAssessment {
+  claim: string;
+  finding: ClaimFinding;
+  explanation: string;
+  confidence: ConfidenceAssessment;
+  evidenceSourceIds: string[];
+  advice: string[];
+  limitations: string[];
+}
+
+export interface LinkAssessment {
+  url: string;
+  risk: LinkRisk;
+  summary: string;
+  confidence: ConfidenceAssessment;
+  indicators: string[];
+  evidenceSourceIds: string[];
+  redirects: string[];
+  limitations: string[];
+}
+
+export interface InvestigationResponse {
+  caseId: string;
+  status: InvestigationStatus;
+  summary: string;
+  claims: ClaimAssessment[];
+  links: LinkAssessment[];
+  investigators: InvestigatorResult[];
+  sources: EvidenceSource[];
+  confidence: ConfidenceAssessment;
+  advice: string[];
+  limitations: string[];
+  checkedAt: string;
 }

@@ -1,0 +1,123 @@
+export interface ParsedWhatsAppMessage {
+  text: string | null;
+  isImage: boolean;
+}
+
+export function parseWhatsAppMessageContent(input: unknown): ParsedWhatsAppMessage {
+  let content = asRecord(input);
+  for (let depth = 0; depth < 5; depth += 1) {
+    const text = firstString(
+      content.conversation,
+      asRecord(content.extendedTextMessage).text,
+      asRecord(content.imageMessage).caption,
+      asRecord(content.videoMessage).caption,
+      asRecord(content.documentMessage).caption,
+      asRecord(asRecord(content.documentWithCaptionMessage).message).conversation,
+    );
+    const isImage = Boolean(content.imageMessage || asRecord(content.viewOnceMessageV2).imageMessage);
+    if (text) return { text: text.trim().slice(0, 8_000) || null, isImage };
+
+    const wrapped = [content.ephemeralMessage, content.viewOnceMessage, content.viewOnceMessageV2, content.viewOnceMessageV2Extension]
+      .map((value) => asRecord(value).message)
+      .find((value) => value && typeof value === "object");
+    if (!wrapped) return { text: null, isImage };
+    content = asRecord(wrapped);
+  }
+  return { text: null, isImage: Boolean(content.imageMessage) };
+}
+
+export function collectHttpUrls(text: string): string[] {
+  const matches = text.match(/https?:\/\/[^\s<>"']+/gi) ?? [];
+  return [...new Set(matches.map((url) => url.replace(/[),.!?;:]+$/g, "")))].slice(0, 3);
+}
+
+export function formatInvestigationReply(result: {
+  summary: string;
+  claims: Array<{ claim: string; finding: string; explanation: string; confidence: { level: string; score?: number } }>;
+  links: Array<{ url: string; risk: string; summary: string }>;
+  sources: Array<{ title?: string; domain?: string; url: string }>;
+  advice: string[];
+  limitations: string[];
+}): string[] {
+  const findingParts = [result.summary.trim()].filter(Boolean);
+  for (const claim of result.claims.slice(0, 3)) {
+    const finding = claimFindingMessage(claim.finding);
+    const explanation = sentence(claim.explanation);
+    findingParts.push(explanation ? finding + " " + explanation : finding);
+  }
+  for (const link of result.links.slice(0, 3)) {
+    const host = getHostname(link.url);
+    const finding = linkRiskMessage(link.risk, host);
+    const summary = sentence(link.summary);
+    findingParts.push(summary ? finding + " " + summary : finding);
+  }
+  const checkedDomains = [...new Set(result.sources.slice(0, 4).map((source) => source.domain || getHostname(source.url)))];
+  if (checkedDomains.length > 0) {
+    findingParts.push("I checked sources from " + naturalList(checkedDomains) + ".");
+  }
+  if (findingParts.length === 0) findingParts.push("I couldn’t find enough information to verify this yet.");
+
+  const messages = [boundedWhatsAppMessage(findingParts.join(" "))];
+  const advice = result.advice.slice(0, 4).map(sentence).filter(Boolean);
+  if (advice.length > 0) {
+    messages.push(boundedWhatsAppMessage("Here’s what I’d do next: " + advice.join(" ")));
+  }
+
+  const limitations = result.limitations.slice(0, 2).map(sentence).filter(Boolean);
+  if (limitations.length > 0) {
+    messages.push(boundedWhatsAppMessage("One thing to keep in mind: " + limitations.join(" ")));
+  }
+  return messages;
+}
+
+function claimFindingMessage(finding: string): string {
+  switch (finding) {
+    case "supported": return "The sources I checked support this.";
+    case "contradicted": return "The sources I checked contradict this.";
+    case "mixed": return "The evidence is mixed.";
+    case "outdated": return "This information appears to be out of date.";
+    default: return "I couldn’t verify this from the sources I checked.";
+  }
+}
+
+function linkRiskMessage(risk: string, host: string): string {
+  switch (risk) {
+    case "malicious": return "The link to " + host + " appears malicious.";
+    case "suspicious": return "The link to " + host + " has warning signs.";
+    case "no_known_warning_signs": return "I didn’t find known warning signs on " + host + " in the checks I ran.";
+    default: return "I couldn’t check the destination at " + host + ".";
+  }
+}
+
+function getHostname(url: string): string {
+  try { return new URL(url).hostname.replace(/^www\./i, ""); }
+  catch { return "that link"; }
+}
+
+function naturalList(items: string[]): string {
+  if (items.length === 1) return items[0]!;
+  if (items.length === 2) return items[0] + " and " + items[1];
+  return items.slice(0, -1).join(", ") + ", and " + items.at(-1);
+}
+
+function sentence(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  return /[.!?]$/.test(trimmed) ? trimmed : trimmed + ".";
+}
+
+function boundedWhatsAppMessage(value: string): string {
+  const message = value.replace(/\s+/g, " ").trim();
+  return message.length <= 3_000
+    ? message
+    : message.slice(0, 2_960).trimEnd() + "… I shortened some details.";
+}
+
+function firstString(...values: unknown[]): string | null {
+  for (const value of values) if (typeof value === "string" && value.trim()) return value;
+  return null;
+}
+
+function asRecord(value: unknown): Record<string, any> {
+  return typeof value === "object" && value !== null ? value as Record<string, any> : {};
+}

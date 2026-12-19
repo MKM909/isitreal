@@ -1,13 +1,15 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #000000;
+  --background: #f7f7f7;
+  --foreground: #393737;
+  --grain-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Cfilter id='grain'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.86' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23grain)' opacity='.24'/%3E%3C/svg%3E");
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-black: var(--foreground);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
   --font-inter: var(--font-inter);
@@ -17,8 +19,65 @@
 }
 
 body {
-  background: #ffffff;
-  color: #000000;
+  background: #f7f7f7;
+  color: var(--foreground);
+}
+
+html {
+  overflow-x: clip;
+}
+
+.landing-page-grain {
+  position: relative;
+  isolation: isolate;
+  background-color: #f7f7f7;
+}
+
+.landing-page-grain::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  background-image: var(--grain-image);
+  background-size: 180px 180px;
+  opacity: 0.2;
+  mix-blend-mode: multiply;
+}
+
+.site-nav-header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  width: 100%;
+  isolation: isolate;
+  background-color: #f7f7f7;
+}
+
+.site-nav-header::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: 100%;
+  left: 0;
+  right: 0;
+  height: 72px;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    rgb(247 247 247 / 0.98) 0%,
+    rgb(247 247 247 / 0.78) 42%,
+    rgb(247 247 247 / 0) 100%
+  );
+}
+
+.hero-live-badge {
+  border: 1px solid transparent;
+  background:
+    linear-gradient(#f7f7f7, #f7f7f7) padding-box,
+    linear-gradient(110deg, #f4e4d7, #dfdcff) border-box;
 }
 
 @keyframes marquee {
@@ -36,6 +95,51 @@ body {
 .brands-row:hover .animate-marquee,
 .animate-marquee:hover {
   animation-play-state: paused;
+}
+
+.hero-phone-enter-left {
+  animation: hero-phone-enter-left 950ms cubic-bezier(0.2, 0.75, 0.25, 1) 120ms both;
+}
+
+.hero-phone-enter-right {
+  animation: hero-phone-enter-right 1050ms cubic-bezier(0.2, 0.75, 0.25, 1) 260ms both;
+}
+
+.hero-cloud-enter-left {
+  animation: hero-cloud-enter-left 850ms cubic-bezier(0.2, 0.75, 0.25, 1) 520ms both;
+}
+
+.hero-cloud-enter-right {
+  animation: hero-cloud-enter-right 850ms cubic-bezier(0.2, 0.75, 0.25, 1) 680ms both;
+}
+
+@keyframes hero-phone-enter-left {
+  from { opacity: 0; transform: translate3d(-12px, 38px, 0) scale(0.965); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes hero-phone-enter-right {
+  from { opacity: 0; transform: translate3d(14px, 32px, 0) scale(0.97); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes hero-cloud-enter-left {
+  from { opacity: 0; translate: -12px 18px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@keyframes hero-cloud-enter-right {
+  from { opacity: 0; translate: 10px 14px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-phone-enter-left,
+  .hero-phone-enter-right,
+  .hero-cloud-enter-left,
+  .hero-cloud-enter-right {
+    animation: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

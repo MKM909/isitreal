@@ -5,6 +5,7 @@ build/
 coverage/
 .env*
 !.env.example
+.baileys_auth/
 *.tsbuildinfo
 .DS_Store
 *.log
