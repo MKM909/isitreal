@@ -65,9 +65,7 @@ function SourcesTile() {
         <li key={source.name} className="flex items-center gap-3 rounded-2xl bg-white px-3 py-2.5">
           <Image src={source.logo} alt="" width={28} height={28} className="h-7 w-7 shrink-0 rounded-full object-cover ring-1 ring-black/5" />
           <span className="flex-1 text-left text-[13px] font-semibold text-neutral-800">{source.name}</span>
-          <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 text-white">
-            <Check size={12} strokeWidth={3.5} aria-hidden />
-          </span>
+          <Check size={18} strokeWidth={3} className="shrink-0 text-emerald-500" aria-hidden />
         </li>
       ))}
     </ul>
