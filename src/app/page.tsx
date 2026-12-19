@@ -168,7 +168,6 @@ export default function HomePage() {
                 <ConversationAvatar kind="ava" className="-ml-4 sm:-ml-5" />
               </li>
             </ol>
-            <p className="mt-4 text-center text-xs text-neutral-500">Sample conversation with a fictional claim link.</p>
           </div>
         </div>
       </section>
