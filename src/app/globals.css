@@ -148,16 +148,21 @@ html {
   }
 }
 
-@keyframes dock-swap-in {
-  from { opacity: 0; transform: translateY(45%) scale(0.85); }
-  to { opacity: 1; transform: none; }
+/* Dock swap: icon floats up and fades out... */
+@keyframes dock-pop-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-45%) scale(0.6); }
 }
 
-@keyframes dock-swap-out {
-  from { opacity: 1; transform: none; }
-  to { opacity: 0; transform: translateY(-45%) scale(0.85); }
+/* ...then the new one scales up from nothing, jumps, and settles. */
+@keyframes dock-pop-in {
+  0% { opacity: 0; transform: translateY(0) scale(0.2); }
+  45% { opacity: 1; transform: translateY(-22%) scale(1.06); }
+  70% { transform: translateY(4%) scale(0.98); }
+  85% { transform: translateY(-3%) scale(1.01); }
+  100% { opacity: 1; transform: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [style*="dock-swap"] { animation-duration: 1ms !important; }
+  [style*="dock-pop"] { animation-duration: 1ms !important; animation-delay: 0ms !important; }
 }

@@ -132,55 +132,72 @@ function useBaseSize() {
   return base;
 }
 
-/** The outgoing icon drifts up and fades; the incoming one rises from below and fades in. No clipping. */
-function SwappingIcon({ isToday, hasSwapped }: { isToday: boolean; hasSwapped: boolean }) {
-  return (
-    <>
-      {[TODAY, TOMORROW].map((app, i) => {
-        const shown = (i === 0) === isToday;
-        const animation = hasSwapped
-          ? `${shown ? "dock-swap-in" : "dock-swap-out"} 650ms cubic-bezier(0.22, 1, 0.36, 1) both`
-          : undefined;
-        return (
-          <span
-            key={`${app.name}-${String(isToday)}`}
-            className="absolute inset-0"
-            style={{ animation, opacity: !hasSwapped && !shown ? 0 : undefined }}
-          >
-            {app.icon}
-          </span>
-        );
-      })}
-    </>
-  );
-}
+/*
+ * Swap choreography (matches the reference dock):
+ *   out   — current icon floats up, shrinks and fades
+ *   gone  — its slot collapses to nothing, so the pill retracts to hug the other icons
+ *   in    — the slot re-opens, then the new icon scales back up with a little jump before resting
+ */
+type Phase = "idle" | "out" | "gone" | "in";
+const OUT_MS = 320;
+const COLLAPSE_MS = 420;
+const IN_MS = 950;
 
 export function PlatformDock() {
   const { ref: dockRef, seen, visible } = useInView<HTMLDivElement>();
   const base = useBaseSize();
-  const [isToday, setIsToday] = useState(true);
-  const [hasSwapped, setHasSwapped] = useState(false);
-  const [mouseX, setMouseX] = useState<number | null>(null);
+  const gap = base === 80 ? 20 : 12; // matches gap-3 / sm:gap-5
+  const [isToday, setIsToday] = useState(true); // heading emphasis
+  const [slotIsToday, setSlotIsToday] = useState(true); // which icon sits in the slot
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [pointerX, setPointerX] = useState<number | null>(null);
   const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
 
-  // Only run the swap while the dock is actually on screen.
+  // Hold, then start a swap — only while resting and on screen.
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || phase !== "idle") return;
     const timer = setTimeout(() => {
-      setHasSwapped(true);
       setIsToday((today) => !today);
+      setPhase("out");
     }, HOLD_MS);
     return () => clearTimeout(timer);
-  }, [isToday, visible]);
+  }, [phase, visible]);
+
+  // Step the swap through its phases. Kept separate from the hold timer so neither cancels the other.
+  useEffect(() => {
+    if (phase === "idle") return;
+    const next: Record<Exclude<Phase, "idle">, [number, () => void]> = {
+      out: [OUT_MS, () => {
+        setSlotIsToday((today) => !today);
+        setPhase("gone");
+      }],
+      gone: [COLLAPSE_MS, () => setPhase("in")],
+      in: [IN_MS, () => setPhase("idle")],
+    };
+    const [delay, advance] = next[phase];
+    const timer = setTimeout(advance, delay);
+    return () => clearTimeout(timer);
+  }, [phase]);
 
   function sizeFor(index: number) {
     const el = itemRefs.current[index];
-    if (mouseX === null || !el) return base;
+    if (pointerX === null || !el) return base;
     const rect = el.getBoundingClientRect();
-    const distance = Math.abs(mouseX - (rect.left + rect.width / 2)) / base;
+    const distance = Math.abs(pointerX - (rect.left + rect.width / 2)) / base;
     const t = Math.max(0, 1 - distance / REACH);
     return base * (1 + (MAGNIFY - 1) * (0.5 - 0.5 * Math.cos(Math.PI * t)));
   }
+
+  const slotApp = slotIsToday ? TODAY : TOMORROW;
+  const slotCollapsed = phase === "gone";
+  const slotAnimation =
+    phase === "out"
+      ? `dock-pop-out ${OUT_MS}ms cubic-bezier(0.4, 0, 1, 1) both`
+      : phase === "gone"
+        ? undefined
+        : phase === "in"
+          ? `dock-pop-in 700ms cubic-bezier(0.34, 1.2, 0.64, 1) 180ms both`
+          : undefined;
 
   return (
     <section className="flex min-h-svh w-full flex-col justify-center overflow-hidden bg-[#f7f7f7] pb-40 pt-20 sm:pb-52 sm:pt-28">
@@ -218,24 +235,49 @@ export function PlatformDock() {
           <p className="sr-only">Ava works on WhatsApp today. Messenger, Instagram, Telegram and X are coming next.</p>
           <div
             aria-hidden
-            onMouseMove={(event) => setMouseX(event.clientX)}
-            onMouseLeave={() => setMouseX(null)}
-            className="flex h-20 items-end gap-3 rounded-3xl bg-[#ececec] px-3 pb-3 sm:h-30 sm:gap-5 sm:rounded-[28px] sm:px-5 sm:pb-5"
+            // Pointer events cover mouse, pen and touch. pan-y keeps vertical page scrolling,
+            // while a sideways finger drag across the dock drives the magnification.
+            onPointerDown={(event) => setPointerX(event.clientX)}
+            onPointerMove={(event) => {
+              if (event.pointerType === "mouse" || event.buttons > 0 || event.pointerType === "touch") setPointerX(event.clientX);
+            }}
+            onPointerUp={(event) => {
+              if (event.pointerType !== "mouse") setPointerX(null);
+            }}
+            onPointerCancel={() => setPointerX(null)}
+            onPointerLeave={() => setPointerX(null)}
+            className="flex h-20 touch-pan-y select-none items-end gap-3 rounded-3xl bg-[#ececec] px-3 pb-3 sm:h-30 sm:gap-5 sm:rounded-[28px] sm:px-5 sm:pb-5"
           >
             {[null, ...REST].map((app, index) => {
-              const size = sizeFor(index);
+              const isSlot = app === null;
+              const size = isSlot && slotCollapsed ? 0 : sizeFor(index);
+              const resizing = isSlot && (phase === "gone" || phase === "in");
               return (
                 <div
                   key={app?.name ?? "swap-slot"}
                   ref={(el) => {
                     itemRefs.current[index] = el;
                   }}
+                  style={isSlot ? { marginRight: slotCollapsed ? -gap : 0, transition: `margin ${COLLAPSE_MS}ms cubic-bezier(0.32, 0.72, 0, 1)` } : undefined}
                 >
                   <div
-                    className="relative aspect-square drop-shadow-[0_1px_3px_rgba(0,0,0,0.05)] transition-[width] duration-150 ease-out"
-                    style={{ width: size }}
+                    className="relative aspect-square drop-shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
+                    style={{
+                      width: size,
+                      transition: resizing ? `width ${COLLAPSE_MS}ms cubic-bezier(0.32, 0.72, 0, 1)` : "width 150ms ease-out",
+                    }}
                   >
-                    {app ? app.icon : <SwappingIcon isToday={isToday} hasSwapped={hasSwapped} />}
+                    {isSlot ? (
+                      <div
+                        key={`${slotApp.name}-${phase === "in" ? "in" : "rest"}`}
+                        className="absolute inset-0 origin-bottom"
+                        style={{ animation: slotAnimation, opacity: phase === "gone" ? 0 : undefined }}
+                      >
+                        {slotApp.icon}
+                      </div>
+                    ) : (
+                      app.icon
+                    )}
                   </div>
                 </div>
               );
