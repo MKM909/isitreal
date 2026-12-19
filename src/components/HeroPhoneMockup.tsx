@@ -13,11 +13,12 @@ type PhoneMockupProps = {
   screen: keyof typeof SCREENS;
 };
 
+// Phone heights are set so the screen is exactly 720:1560, the screenshots' shape: nothing is cropped.
 function PhoneMockup({ className, screen }: PhoneMockupProps) {
   const shot = SCREENS[screen];
   return (
     <div
-      className={`absolute h-[300px] w-[150px] min-[390px]:h-[360px] min-[390px]:w-[180px] sm:h-[420px] sm:w-[210px] lg:h-[460px] lg:w-[230px] ${className}`}
+      className={`absolute h-[313px] w-[150px] min-[390px]:h-[378px] min-[390px]:w-[180px] sm:h-[441px] sm:w-[210px] lg:h-[482px] lg:w-[230px] ${className}`}
     >
       <div className={screen === "message" ? "hero-phone-enter-left h-full w-full" : "hero-phone-enter-right h-full w-full"}>
         <div className="h-full w-full">
@@ -25,8 +26,8 @@ function PhoneMockup({ className, screen }: PhoneMockupProps) {
           <div className="absolute -right-[3px] top-[64px] h-[46px] w-[3px] rounded-r-sm bg-[#3a3a3c] sm:top-[84px] sm:h-[56px]" />
           <div className="absolute -right-[3px] top-[122px] h-[26px] w-[3px] rounded-r-sm bg-[#3a3a3c] sm:top-[156px] sm:h-[32px]" />
 
-          <div className="relative h-full w-full rounded-[2.1rem] bg-[#18181b] p-[5px] shadow-[0_24px_50px_rgba(0,0,0,0.22)] sm:p-[6px] lg:rounded-[2.4rem] lg:p-[7px]">
-            <div className="relative h-full w-full overflow-hidden rounded-[1.8rem] bg-[#efe7dc] lg:rounded-[2.05rem]">
+          <div className="relative h-full w-full rounded-[1.7rem] bg-[#18181b] p-[5px] shadow-[0_24px_50px_rgba(0,0,0,0.22)] sm:p-[6px] lg:rounded-[1.95rem] lg:p-[7px]">
+            <div className="relative h-full w-full overflow-hidden rounded-[1.4rem] bg-[#efe7dc] lg:rounded-[1.55rem]">
               <Image
                 src={shot.src}
                 alt={shot.alt}
@@ -35,7 +36,7 @@ function PhoneMockup({ className, screen }: PhoneMockupProps) {
                 priority
                 draggable={false}
                 sizes="230px"
-                className="object-cover object-top"
+                className="object-fill"
               />
               {/* Punch-hole front camera */}
               <div className="absolute left-1/2 top-[5px] z-10 size-[8px] -translate-x-1/2 rounded-full bg-[#0b0b0c] ring-1 ring-white/10 sm:top-[6px] sm:size-[10px] lg:size-[11px]" />
