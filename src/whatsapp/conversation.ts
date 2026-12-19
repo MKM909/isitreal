@@ -16,6 +16,8 @@ export interface ConversationContext {
   turns: ConversationTurn[];
   cases: ConversationCase[];
   facts: string[];
+  /** This person's own earlier exchanges with you inside WhatsApp groups (DM only). */
+  groupNotes?: string[];
 }
 
 export const FORGET_COMMAND = /^[!/](?:forget|forget me|reset)\s*$/i;
@@ -60,6 +62,7 @@ export function buildConversationPrompt(memory: ConversationContext, message: st
   })).join("\n");
   return [
     `Things the user told you about themselves:\n${memory.facts.length ? memory.facts.map((fact) => `- ${fact}`).join("\n") : "(none yet)"}`,
+    ...(memory.groupNotes?.length ? [`What this person asked you or was told by you in WhatsApp groups (they may follow up on it here; it's fine to refer to it):\n${memory.groupNotes.join("\n")}`] : []),
     `Past checks in this chat (most recent last):\n${cases || "(none yet)"}`,
     `Recent conversation:\n${turns || "(this is the first message)"}`,
     `New user message:\n${message}`,

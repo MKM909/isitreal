@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { displayNameForModel, formatGroupLinkWarning, getMessageContext, IntervalScanQueue, isAdminParticipant, isBotAddressed, LinkVerdictCache, mentionTag, parseGroupCommand, stripBotMentions } from "./group-monitor";
+import { displayNameForModel, formatGroupLinkWarning, personIds, getMessageContext, IntervalScanQueue, isAdminParticipant, isBotAddressed, LinkVerdictCache, mentionTag, parseGroupCommand, stripBotMentions } from "./group-monitor";
 
 test("parses only explicit admin commands", () => {
   assert.equal(parseGroupCommand("!isitreal on"), "on");
@@ -104,4 +104,11 @@ test("uses a neutral label when the WhatsApp name is blank, a number or only sym
   assert.equal(displayNameForModel(undefined), "A group member");
   assert.equal(displayNameForModel("李"), "A group member");
   assert.equal(displayNameForModel("李明"), "李明");
+});
+
+test("collects a person's phone and LID ids from group and DM keys", () => {
+  assert.deepEqual(personIds({ remoteJid: "123@g.us", participant: "98765@lid", participantPn: "2348012345678:3@s.whatsapp.net" }), ["2348012345678@s.whatsapp.net", "98765@lid"]);
+  assert.deepEqual(personIds({ remoteJid: "2348012345678@s.whatsapp.net", senderLid: "98765@lid" }), ["2348012345678@s.whatsapp.net", "98765@lid"]);
+  assert.deepEqual(personIds({ remoteJid: "98765@lid", senderPn: "2348012345678@s.whatsapp.net" }), ["2348012345678@s.whatsapp.net", "98765@lid"]);
+  assert.deepEqual(personIds({ remoteJid: "123@g.us" }, "98765@lid"), ["98765@lid"]);
 });

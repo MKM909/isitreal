@@ -9,6 +9,8 @@ import { writeResultReply } from "@/whatsapp/conversation";
 
 const requestSchema = z.object({
   chatId: z.string().trim().min(3).max(200),
+  /** The person's other WhatsApp ids, so group and DM memory connect. */
+  aliases: z.array(z.string().trim().min(3).max(200)).max(4).default([]),
   message: z.string().trim().min(1).max(8_000),
   submission: z.string().trim().min(1).max(8_000),
   urls: z.array(z.string().url().max(2_048)).max(3).default([]),
@@ -32,7 +34,7 @@ export async function POST(request: Request): Promise<Response> {
   const result = parsed.data.response as unknown as InvestigationResponse;
 
   let memory: WhatsAppChatMemory;
-  try { memory = await WhatsAppChatMemory.open(parsed.data.chatId); }
+  try { memory = await WhatsAppChatMemory.open(parsed.data.chatId, parsed.data.aliases); }
   catch { return serviceApiError("MEMORY_UNAVAILABLE", "WhatsApp chat memory is not available.", 503); }
 
   try {

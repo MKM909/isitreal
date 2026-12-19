@@ -14,7 +14,7 @@ import { createWhatsAppQrPage, createWhatsAppQrStatusPage } from "./qr-html";
 import qrcodeTerminal from "qrcode-terminal";
 import {
   formatGroupLinkWarning, GROUP_ACTIVATION_NOTICE, GROUP_ADMIN_ONLY_NOTICE, GROUP_DEACTIVATION_NOTICE,
-  displayNameForModel, fileGroupPersistence, getMessageContext, IntervalScanQueue, isBotAddressed, mentionTag, stripBotMentions, isAdminParticipant, isGroupJid, LinkVerdictCache, MonitoredGroupStore, parseGroupCommand,
+  displayNameForModel, fileGroupPersistence, personIds, getMessageContext, IntervalScanQueue, isBotAddressed, mentionTag, stripBotMentions, isAdminParticipant, isGroupJid, LinkVerdictCache, MonitoredGroupStore, parseGroupCommand,
 } from "./group-monitor";
 import { FORGET_COMMAND } from "./conversation";
 import { createSessionStoreClient, SessionKeyValueStore, SessionLease, useSupabaseAuthState } from "./supabase-auth-state";
@@ -114,6 +114,23 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     return sendTask;
   };
 
+  const groupNames = new Map<string, string>();
+  const groupName = async (socket: WASocket, jid: string): Promise<string> => {
+    const known = groupNames.get(jid);
+    if (known) return known;
+    const subject = (await socket.groupMetadata(jid).catch(() => undefined))?.subject?.trim() || "a WhatsApp group";
+    groupNames.set(jid, subject);
+    return subject;
+  };
+  /** Copies a person's own exchange with the bot in a group into their private memory, for DM follow-ups. */
+  const noteForPerson = (socket: WASocket, groupJid: string, message: WAMessage, note: string): void => {
+    const ids = personIds(message.key as Parameters<typeof personIds>[0], message.participant);
+    if (ids.length === 0) return;
+    void groupName(socket, groupJid)
+      .then((group) => callServiceApi(apiUrl, apiToken, "/api/whatsapp/person-note", { personId: ids[0], aliases: ids.slice(1), group, note }))
+      .catch(() => console.warn("A group note could not be saved for DM follow-ups."));
+  };
+
   const processGroupMessage = async (socket: WASocket, jid: string, message: WAMessage): Promise<void> => {
     const parsed = parseWhatsAppMessageContent(message.message);
     const command = parseGroupCommand(parsed.text);
@@ -162,6 +179,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       return;
     }
     await sendText(socket, jid, warning, message, sender ? [sender] : undefined);
+    noteForPerson(socket, jid, message, `They shared ${verdicts.filter((link) => link.risk === "malicious" || link.risk === "suspicious").map((link) => link.url).join(", ")} and you warned the group it looks risky: ${verdicts.map((link) => link.summary).join(" ").slice(0, 600)}`);
     console.info("Posted a group link warning.");
   };
 
@@ -223,7 +241,11 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     console.info(group ? "The bot was mentioned in a group." : `Received a direct WhatsApp message (${parsed.isImage ? "image" : parsed.text ? "text" : "unsupported content"}).`);
     // In a group every reply quotes the person's message and tags them.
     // Tagging is by WhatsApp id, so it works for unsaved numbers and any display name.
-    const say = (reply: string) => !group
+    // Every id this person is known by, so their group and DM memories connect.
+    const aliases = group ? [] : personIds(message.key as Parameters<typeof personIds>[0]).filter((id) => id !== jid);
+    const answered: string[] = [];
+    const say = (reply: string) => { answered.push(reply); return sayRaw(reply); };
+    const sayRaw = (reply: string) => !group
       ? sendText(socket, jid, reply)
       : group.sender
         ? sendText(socket, jid, `${mentionTag(group.sender)} ${reply}`, message, [group.sender])
@@ -259,7 +281,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           // Long-term memory lives in the Supabase graph store, behind the app's own API.
           let claimToCheck: string;
           const turn = await callServiceApi<{ action: "reply" | "investigate"; reply: string; claimToCheck: string }>(
-            apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, text: group ? `${group.name}: ${text}` : text },
+            apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: group ? `${group.name}: ${text}` : text },
           ).catch(() => null);
           if (turn) {
             if (turn.action === "reply" && collectHttpUrls(text).length === 0) {
@@ -289,10 +311,13 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           await sendTail;
           // The model writes a short, plain reply for this person; the template is only a fallback.
           const written = await callServiceApi<{ messages: string[] }>(apiUrl, apiToken, "/api/whatsapp/reply", {
-            chatId: jid, message: group ? `${group.name}: ${text}` : text, submission: claimToCheck.slice(0, 8_000), urls: collectHttpUrls(claimToCheck), response: result,
+            chatId: jid, aliases, message: group ? `${group.name}: ${text}` : text, submission: claimToCheck.slice(0, 8_000), urls: collectHttpUrls(claimToCheck), response: result,
           }).catch(() => null);
           const replies = written?.messages?.length ? written.messages : formatInvestigationReply(result);
-          for (const [index, reply] of replies.entries()) await (index === 0 ? say(reply) : sendText(socket, jid, reply));
+          for (const [index, reply] of replies.entries()) {
+            if (index === 0) await say(reply);
+            else { answered.push(reply); await sendText(socket, jid, reply); }
+          }
           if (!written) {
             void callServiceApi(apiUrl, apiToken, "/api/whatsapp/cases", {
               chatId: jid, submission: claimToCheck.slice(0, 8_000), urls: collectHttpUrls(claimToCheck), replyText: replies.join("\n"), response: result,
@@ -305,6 +330,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           console.info("Sent a WhatsApp fallback response.");
         } finally {
           clearInterval(typingTimer);
+          const finalAnswer = answered.filter((line) => line !== INITIAL_INVESTIGATION_ACKNOWLEDGEMENT).join(" ");
+          if (group && finalAnswer) noteForPerson(socket, jid, message, `They asked: "${text.slice(0, 1_500)}". You replied: "${finalAnswer.slice(0, 1_500)}"`);
           void socket.sendPresenceUpdate("paused", jid).catch(() => undefined);
           void socket.sendPresenceUpdate("available").catch(() => undefined);
           console.info(`Answered a WhatsApp ${group ? "group mention" : "DM"} in ${Math.round((Date.now() - startedAt) / 1_000)}s.`);

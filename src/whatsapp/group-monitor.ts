@@ -206,3 +206,23 @@ export function displayNameForModel(pushName: string | null | undefined): string
   if (letters < 2 || /^[+\d\s()-]+$/.test(name)) return "A group member";
   return name;
 }
+
+function normalizeJid(jid: string | null | undefined): string | null {
+  if (!jid || !jid.includes("@")) return null;
+  const [user, server] = jid.split("@");
+  return `${user!.split(":")[0]}@${server}`;
+}
+
+/**
+ * Every WhatsApp id this message's author is known by (phone-number jid first, then LID jid).
+ * Used to recognise the same person across a group and their private chat.
+ */
+export function personIds(key: { remoteJid?: string | null; participant?: string | null; senderPn?: string; senderLid?: string; participantPn?: string; participantLid?: string }, fallbackParticipant?: string | null): string[] {
+  const group = Boolean(key.remoteJid?.endsWith("@g.us"));
+  const ids = group
+    ? [key.participantPn, key.participant ?? fallbackParticipant, key.participantLid]
+    : [key.senderPn, key.remoteJid, key.senderLid];
+  const normalized = ids.map(normalizeJid).filter((id): id is string => Boolean(id));
+  const phoneFirst = [...normalized.filter((id) => id.endsWith("@s.whatsapp.net")), ...normalized.filter((id) => !id.endsWith("@s.whatsapp.net"))];
+  return [...new Set(phoneFirst)];
+}

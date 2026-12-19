@@ -9,6 +9,8 @@ import { decideConversationTurn } from "@/whatsapp/conversation";
 
 const requestSchema = z.object({
   chatId: z.string().trim().min(3).max(200),
+  /** The person's other WhatsApp ids, so group and DM memory connect. */
+  aliases: z.array(z.string().trim().min(3).max(200)).max(4).default([]),
   text: z.string().trim().min(1).max(8_000),
   /** A reply the bot already sent without the model (instant greeting): just record both turns. */
   recordReply: z.string().trim().min(1).max(4_000).optional(),
@@ -31,7 +33,7 @@ export async function POST(request: Request): Promise<Response> {
   const { chatId, text } = parsed.data;
 
   let memory: WhatsAppChatMemory;
-  try { memory = await WhatsAppChatMemory.open(chatId); }
+  try { memory = await WhatsAppChatMemory.open(chatId, parsed.data.aliases); }
   catch { return serviceApiError("MEMORY_UNAVAILABLE", "WhatsApp chat memory is not available.", 503); }
 
   try {
