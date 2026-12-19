@@ -70,6 +70,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   let queueDepth = 0;
   // One queue per chat: messages from the same person stay in order, different people run in parallel.
   const chatTails = new Map<string, Promise<void>>();
+  // Checks run in their own lane per chat, so the conversation lane stays free for follow-ups.
+  const checkTails = new Map<string, Promise<void>>();
+  const activeChecks = new Map<string, Array<{ claim: string; startedAt: number }>>();
+  const CHECK_ACKS = new Set<string>([INITIAL_INVESTIGATION_ACKNOWLEDGEMENT]);
+  const QUEUED_CHECK_ACK = "Got it. I'm still finishing your earlier check, so I'll look at this one right after.";
+  CHECK_ACKS.add(QUEUED_CHECK_ACK);
   let sendTail: Promise<void> = Promise.resolve();
   let lastSentAt = 0;
   const seenMessageIds = new Set<string>();
@@ -268,6 +274,71 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         : sendText(socket, jid, reply, message);
     const imageSource = group ? group.image : (parsed.isImage ? message : undefined);
     if (!parsed.text && !imageSource) return;
+    let text = parsed.text ?? "";
+    let checkStarted = false;
+    const finishExchange = (startedAt: number) => {
+      const finalAnswer = answered.filter((line) => !CHECK_ACKS.has(line)).join(" ");
+      if (group && finalAnswer) noteForPerson(socket, jid, message, `They asked: "${text.slice(0, 1_500)}". You replied: "${finalAnswer.slice(0, 1_500)}"`);
+      if (!activeChecks.get(jid)?.length) void socket.sendPresenceUpdate("paused", jid).catch(() => undefined);
+      void socket.sendPresenceUpdate("available").catch(() => undefined);
+      console.info(`Answered a WhatsApp ${group ? "group mention" : "DM"} in ${Math.round((Date.now() - startedAt) / 1_000)}s.`);
+    };
+    const showTypingIn = () => { void socket.sendPresenceUpdate("composing", jid).catch(() => undefined); };
+    /** Runs a check in this chat's check lane; the conversation lane is released straight away. */
+    const startCheck = (claimToCheck: string): void => {
+      checkStarted = true;
+      const busy = (activeChecks.get(jid)?.length ?? 0) > 0;
+      const entry = { claim: claimToCheck, startedAt: Date.now() };
+      activeChecks.set(jid, [...(activeChecks.get(jid) ?? []), entry]);
+      queueDepth += 1;
+      const acknowledged = say(busy ? QUEUED_CHECK_ACK : INITIAL_INVESTIGATION_ACKNOWLEDGEMENT).catch(() => undefined);
+      const checkTail = (checkTails.get(jid) ?? Promise.resolve())
+        .then(async () => {
+          await acknowledged;
+          const startedAt = Date.now();
+          const showTyping = showTypingIn;
+          showTyping();
+          const typingTimer = setInterval(showTyping, 8_000);
+          try {
+              const nextProgressMessage = createProgressMessageSelector();
+              const result = await runInvestigation(apiUrl, apiToken, claimToCheck, (event) => {
+                const update = nextProgressMessage(event.stage);
+                if (!update || group) return; // keep groups quiet: no step-by-step updates
+                void sendText(socket, jid, update).then(showTyping, () => undefined);
+              });
+              await sendTail;
+              // The model writes a short, plain reply for this person; the template is only a fallback.
+              const written = await callServiceApi<{ messages: string[] }>(apiUrl, apiToken, "/api/whatsapp/reply", {
+                chatId: jid, aliases, message: group ? `${group.name}: ${text}` : text, submission: claimToCheck.slice(0, 8_000), urls: collectHttpUrls(claimToCheck), response: result,
+              }).catch(() => null);
+              const replies = written?.messages?.length ? written.messages : formatInvestigationReply(result);
+              for (const [index, reply] of replies.entries()) {
+                if (index === 0) await say(reply);
+                else { answered.push(reply); await sendText(socket, jid, reply); }
+              }
+              if (!written) {
+                void callServiceApi(apiUrl, apiToken, "/api/whatsapp/cases", {
+                  chatId: jid, submission: claimToCheck.slice(0, 8_000), urls: collectHttpUrls(claimToCheck), replyText: replies.join("\n"), response: result,
+                }).catch(() => console.warn("The WhatsApp case could not be saved to memory."));
+              }
+            console.info("Sent the final WhatsApp investigation response.");
+          } catch (error) {
+            console.warn(`WhatsApp check failed after ${Math.round((Date.now() - startedAt) / 1_000)}s: ${error instanceof Error ? error.message.slice(0, 200) : "unknown error"}`);
+            await say("I couldn’t complete the check just now. Please try again shortly, or use the Is It Real portal to submit the message.");
+          } finally {
+            clearInterval(typingTimer);
+            activeChecks.set(jid, (activeChecks.get(jid) ?? []).filter((check) => check !== entry));
+            if (!activeChecks.get(jid)?.length) activeChecks.delete(jid);
+            finishExchange(entry.startedAt);
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          queueDepth = Math.max(0, queueDepth - 1);
+          if (checkTails.get(jid) === checkTail) checkTails.delete(jid);
+        });
+      checkTails.set(jid, checkTail);
+    };
     if (queueDepth >= MAX_QUEUED_MESSAGES) {
       console.warn("WhatsApp inbox queue is full; incoming request left unprocessed.");
       return;
@@ -276,7 +347,6 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     const chatTail = (chatTails.get(jid) ?? Promise.resolve())
       .then(async () => {
         const startedAt = Date.now();
-        let text = parsed.text ?? "";
         // Show "typing…" straight away so the person knows the message landed.
         const showTyping = () => { void socket.sendPresenceUpdate("composing", jid).catch(() => undefined); };
         void socket.readMessages([message.key]).catch(() => undefined);
@@ -314,7 +384,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           // Long-term memory lives in the Supabase graph store, behind the app's own API.
           let claimToCheck: string;
           const turn = await callServiceApi<{ action: "reply" | "investigate"; reply: string; claimToCheck: string }>(
-            apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: group ? `${group.name}: ${text}` : text },
+            apiUrl, apiToken, "/api/whatsapp/turn", {
+              chatId: jid,
+              aliases,
+              text: group ? `${group.name}: ${text}` : text,
+              inProgress: (activeChecks.get(jid) ?? []).map((check) => ({ claim: check.claim.slice(0, 400), seconds: Math.round((Date.now() - check.startedAt) / 1_000) })),
+            },
           ).catch(() => null);
           if (turn) {
             if (turn.action === "reply" && collectHttpUrls(text).length === 0) {
@@ -334,40 +409,14 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             claimToCheck = text;
           }
 
-          await say(INITIAL_INVESTIGATION_ACKNOWLEDGEMENT);
-          const nextProgressMessage = createProgressMessageSelector();
-          const result = await runInvestigation(apiUrl, apiToken, claimToCheck, (event) => {
-            const update = nextProgressMessage(event.stage);
-            if (!update || group) return; // keep groups quiet: no step-by-step updates
-            void sendText(socket, jid, update).then(showTyping, () => undefined);
-          });
-          await sendTail;
-          // The model writes a short, plain reply for this person; the template is only a fallback.
-          const written = await callServiceApi<{ messages: string[] }>(apiUrl, apiToken, "/api/whatsapp/reply", {
-            chatId: jid, aliases, message: group ? `${group.name}: ${text}` : text, submission: claimToCheck.slice(0, 8_000), urls: collectHttpUrls(claimToCheck), response: result,
-          }).catch(() => null);
-          const replies = written?.messages?.length ? written.messages : formatInvestigationReply(result);
-          for (const [index, reply] of replies.entries()) {
-            if (index === 0) await say(reply);
-            else { answered.push(reply); await sendText(socket, jid, reply); }
-          }
-          if (!written) {
-            void callServiceApi(apiUrl, apiToken, "/api/whatsapp/cases", {
-              chatId: jid, submission: claimToCheck.slice(0, 8_000), urls: collectHttpUrls(claimToCheck), replyText: replies.join("\n"), response: result,
-            }).catch(() => console.warn("The WhatsApp case could not be saved to memory."));
-          }
-          console.info("Sent the final WhatsApp investigation response.");
+          startCheck(claimToCheck);
         } catch (error) {
-          console.warn(`WhatsApp DM failed after ${Math.round((Date.now() - startedAt) / 1_000)}s: ${error instanceof Error ? error.message.slice(0, 200) : "unknown error"}`);
+          console.warn(`WhatsApp message failed after ${Math.round((Date.now() - startedAt) / 1_000)}s: ${error instanceof Error ? error.message.slice(0, 200) : "unknown error"}`);
           await say("I couldn’t complete the check just now. Please try again shortly, or use the Is It Real portal to submit the message.");
           console.info("Sent a WhatsApp fallback response.");
         } finally {
           clearInterval(typingTimer);
-          const finalAnswer = answered.filter((line) => line !== INITIAL_INVESTIGATION_ACKNOWLEDGEMENT).join(" ");
-          if (group && finalAnswer) noteForPerson(socket, jid, message, `They asked: "${text.slice(0, 1_500)}". You replied: "${finalAnswer.slice(0, 1_500)}"`);
-          void socket.sendPresenceUpdate("paused", jid).catch(() => undefined);
-          void socket.sendPresenceUpdate("available").catch(() => undefined);
-          console.info(`Answered a WhatsApp ${group ? "group mention" : "DM"} in ${Math.round((Date.now() - startedAt) / 1_000)}s.`);
+          if (!checkStarted) finishExchange(startedAt);
         }
       })
       .catch(() => undefined)
@@ -476,7 +525,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   clearInterval(presenceTimer);
   activeSocket?.end(undefined);
   await lease?.release();
-  await Promise.allSettled([...chatTails.values()]);
+  await Promise.allSettled([...chatTails.values(), ...checkTails.values()]);
   await sendTail.catch(() => undefined);
   process.removeListener("SIGINT", stop);
   process.removeListener("SIGTERM", stop);

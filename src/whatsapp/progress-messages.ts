@@ -6,7 +6,7 @@ const PROGRESS_MESSAGES: Record<string, string> = {
   fact_check_sources: "Looking at what fact-checkers have said about it…",
   official_sources: "Checking official government and company pages…",
   news_sources: "Checking trusted Nigerian news…",
-  link_check: "Checking if the link is safe…",
+  link_check: "Checking the link for danger signs…",
   synthesis: "Almost done, putting it together…",
 };
 

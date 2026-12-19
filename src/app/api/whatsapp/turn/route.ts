@@ -12,6 +12,8 @@ const requestSchema = z.object({
   /** The person's other WhatsApp ids, so group and DM memory connect. */
   aliases: z.array(z.string().trim().min(3).max(200)).max(4).default([]),
   text: z.string().trim().min(1).max(8_000),
+  /** Checks the bot is still running in this chat, so follow-ups can be answered meanwhile. */
+  inProgress: z.array(z.object({ claim: z.string().max(500), seconds: z.number().int().min(0).max(3_600) })).max(5).default([]),
   /** A reply the bot already sent without the model (instant greeting): just record both turns. */
   recordReply: z.string().trim().min(1).max(4_000).optional(),
 }).strict();
@@ -41,7 +43,7 @@ export async function POST(request: Request): Promise<Response> {
       await memory.addTurns([{ role: "user", text }, { role: "assistant", text: parsed.data.recordReply }]);
       return Response.json({ recorded: true }, { headers: { "cache-control": "no-store" } });
     }
-    const context = await memory.loadContext(text);
+    const context = { ...(await memory.loadContext(text)), inProgress: parsed.data.inProgress };
     const decision = await decideConversationTurn(new DeepSeekClient({ timeoutMs: 35_000 }), context, text, request.signal);
     // Save after the response so the reply isn't held up by memory writes.
     after(() => Promise.all([

@@ -45,6 +45,8 @@ export interface InvestigationDependencies {
   model: ModelGateway;
   search: Pick<WebSearchService, "search">;
   fetcher: Pick<SafeWebFetcher, "fetch">;
+  /** Limits on how long and how much one check may search; see DEFAULT_BUDGET. */
+  budget?: Partial<InvestigationBudget>;
   /** Injected in tests; defaults to live threat checks. */
   threatIntel?: typeof checkThreatIntel;
   id?: () => string;
@@ -109,6 +111,56 @@ const synthesisSchema = z.object({
   limitations: z.array(z.string().trim().min(1).max(300)).max(8),
 });
 
+/**
+ * One check's budget. Gathering evidence stops at gatherMs and the answer is written from what was
+ * found, so a slow or blocked search provider can't hold a reply for minutes.
+ */
+export interface InvestigationBudget {
+  gatherMs: number;
+  maxSearches: number;
+  maxFetches: number;
+  searchTimeoutMs: number;
+  fetchTimeoutMs: number;
+  analysisGraceMs: number;
+}
+
+export const DEFAULT_BUDGET: InvestigationBudget = {
+  gatherMs: Number(process.env.INVESTIGATION_GATHER_MS) || 30_000,
+  maxSearches: 10,
+  maxFetches: 8,
+  searchTimeoutMs: 8_000,
+  fetchTimeoutMs: 10_000,
+  analysisGraceMs: 20_000,
+};
+
+function budgetedDependencies(dependencies: InvestigationDependencies, budget: InvestigationBudget, gather: AbortSignal) {
+  const used = { searches: 0, fetches: 0, skipped: 0 };
+  const limit = (ms: number) => AbortSignal.any([gather, AbortSignal.timeout(ms)]);
+  const wrapped: InvestigationDependencies = {
+    ...dependencies,
+    search: {
+      async search(query, options = {}) {
+        if (gather.aborted || used.searches >= budget.maxSearches) { used.skipped += 1; return []; }
+        used.searches += 1;
+        const signal = options.signal ? AbortSignal.any([options.signal, limit(budget.searchTimeoutMs)]) : limit(budget.searchTimeoutMs);
+        try { return await dependencies.search.search(query, { ...options, signal }); }
+        catch (error) {
+          if (options.signal?.aborted) throw error;
+          return []; // one slow or failed search costs at most searchTimeoutMs, never the whole check
+        }
+      },
+    },
+    fetcher: {
+      async fetch(url, signal) {
+        if (gather.aborted || used.fetches >= budget.maxFetches) { used.skipped += 1; throw new Error("Skipped to stay within the time budget."); }
+        used.fetches += 1;
+        return dependencies.fetcher.fetch(url, signal ? AbortSignal.any([signal, limit(budget.fetchTimeoutMs)]) : limit(budget.fetchTimeoutMs));
+      },
+    },
+  };
+  return { wrapped, used };
+}
+
 export function createInvestigationHarness(dependencies: InvestigationDependencies) {
   const now = dependencies.now ?? (() => new Date());
   const makeId = dependencies.id ?? randomUUID;
@@ -163,42 +215,58 @@ export function createInvestigationHarness(dependencies: InvestigationDependenci
         return result;
       }
 
+      const budget = { ...DEFAULT_BUDGET, ...dependencies.budget };
+      const gatherController = new AbortController();
+      const gatherTimer = setTimeout(() => gatherController.abort(new Error("The evidence budget ran out.")), budget.gatherMs);
+      // Searches and page fetches stop at gatherMs; investigators then get a short grace period to
+      // turn what they found into findings, and are cut off after that.
+      const toolSignal = options.signal ? AbortSignal.any([options.signal, gatherController.signal]) : gatherController.signal;
+      const graceTimeout = AbortSignal.timeout(budget.gatherMs + budget.analysisGraceMs);
+      const gatherSignal = options.signal ? AbortSignal.any([options.signal, graceTimeout]) : graceTimeout;
+      const { wrapped: budgeted, used } = budgetedDependencies(dependencies, budget, toolSignal);
+      const startedGathering = Date.now();
+
       const tasks: Promise<InvestigatorResult>[] = [];
       for (const claim of claims) {
         tasks.push(runClaimInvestigator({
           claim,
           region: normalizedInput.region!,
           language: normalizedInput.language!,
-          dependencies,
+          dependencies: budgeted,
           store,
           emit,
-          signal: options.signal,
+          signal: gatherSignal,
           now,
         }));
         tasks.push(runOfficialSourceInvestigator({
           claim,
           region: normalizedInput.region!,
           language: normalizedInput.language!,
-          dependencies,
+          dependencies: budgeted,
           store,
           emit,
-          signal: options.signal,
+          signal: gatherSignal,
           now,
         }));
       }
       for (const url of urls) {
         tasks.push(runLinkRiskInvestigator({
           url,
-          dependencies,
+          dependencies: budgeted,
           store,
           emit,
-          signal: options.signal,
+          signal: gatherSignal,
           now,
         }));
       }
 
       const settled = await Promise.allSettled(tasks);
+      clearTimeout(gatherTimer);
       if (options.signal?.aborted) throw options.signal.reason ?? new Error("Investigation cancelled");
+      if (gatherController.signal.aborted || used.skipped > 0) {
+        limitations.push(`To answer quickly I stopped looking after ${Math.round((Date.now() - startedGathering) / 1_000)} seconds, so some sources were not checked.`);
+        emit("synthesis", "Putting together what I found so far.");
+      }
       const investigators = settled.map((result, index) => {
         if (result.status === "fulfilled") return result.value;
         return failedInvestigator(index < claims.length * 2

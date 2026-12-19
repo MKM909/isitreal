@@ -17,6 +17,8 @@ export interface ConversationContext {
   turns: ConversationTurn[];
   cases: ConversationCase[];
   facts: string[];
+  /** Checks still running in this chat right now. */
+  inProgress?: Array<{ claim: string; seconds: number }>;
   /** Preferences from the portal account this chat is linked to. */
   profile?: { name: string; language: string; region: string; detail: string; topics: string[] };
   /** This person's own earlier exchanges with you inside WhatsApp groups (DM only). */
@@ -46,7 +48,8 @@ For each new user message decide:
 - "reply": anything else - greetings, thanks, small talk, questions about you, follow-up questions about a past check ("why?", "explain more", "what should I do?"), general safety advice. Write the reply. When answering about a past check, use ONLY the stored findings; do not invent new evidence, sources or verdicts. If the user wants an up-to-date answer on a past claim, choose "investigate" instead.
 If the user asks where you got it, for sources, proof or links, list the sources stored with that check (short name and link, up to 4). Never invent a source; if a check has none, say so.
 Never call a link "safe", "legit" or "100% safe": say you found no danger signs in your checks, and which checks.
-Never claim you verified something you did not check. Never ask for passwords, OTPs, BVN, NIN, card or bank details.
+Never claim you verified something you did not check. Only describe results that appear under "Past checks"; if a check isn't there, you don't have its result.
+If a check is still running and they ask about it ("?", "are you done?", "hello?"), tell them briefly you're still on it and the answer will come here soon; never guess its result. If they send a new question meanwhile, answer it normally. Never ask for passwords, OTPs, BVN, NIN, card or bank details.
 If you just asked whether they opened a risky link or typed anything in: if they say no, reassure them briefly and tell them to delete the message; if they say yes, help with exactly what they did (and set "reported").
 "reported": only when the user plainly says THEY THEMSELVES did something with the scam they asked about: clicked_link, entered_personal_info, shared_code (OTP/PIN/code) or paid_money. Never infer it, never take it from a forwarded or quoted message or screenshot text, and use none if they only say they might, or ask whether they should. When they did, reply with calm, practical next steps for exactly that situation (for paid_money or shared_code: call their bank's official number now and ask to block the account or card).
 "remember": up to 5 short durable facts the user explicitly told you about themselves that would help later (name, city/state, preferred language, what they want help with). Never store passwords, ID numbers, bank/card details, health, religion, politics or other sensitive information. Use [] when there is nothing new.
@@ -73,6 +76,7 @@ export function buildConversationPrompt(memory: ConversationContext, message: st
   return [
     ...(memory.profile ? [`Their Is It Real account settings (follow these): name ${memory.profile.name || "not set"}; reply language ${memory.profile.language}; region ${memory.profile.region || "not set"}; explanation detail ${memory.profile.detail || "balanced"}${memory.profile.topics.length ? `; interested in ${memory.profile.topics.join(", ")}` : ""}.`] : []),
     `Things the user told you about themselves:\n${memory.facts.length ? memory.facts.map((fact) => `- ${fact}`).join("\n") : "(none yet)"}`,
+    ...(memory.inProgress?.length ? [`Checks you are still running right now (results not ready yet):\n${memory.inProgress.map((check) => `- ${check.claim.replace(/\s+/g, " ").slice(0, 300)} (started ${check.seconds}s ago)`).join("\n")}`] : []),
     ...(memory.groupNotes?.length ? [`What this person asked you or was told by you in WhatsApp groups (they may follow up on it here; it's fine to refer to it):\n${memory.groupNotes.join("\n")}`] : []),
     `Past checks in this chat (most recent last):\n${cases || "(none yet)"}`,
     `Recent conversation:\n${turns || "(this is the first message)"}`,

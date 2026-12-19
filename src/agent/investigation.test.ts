@@ -542,3 +542,35 @@ test("requires reputation evidence to name the link host before returning malici
   assert.equal(result.links.find((link) => link.url === maliciousUrl)?.risk, "malicious");
   assert.equal(result.links.find((link) => link.url === unrelatedUrl)?.risk, "suspicious");
 });
+
+test("a hanging search provider can't hold the answer past the evidence budget", async () => {
+  const claim = "The federal government is paying every pensioner N100,000 this week.";
+  let searches = 0;
+  const harness = createInvestigationHarness({
+    threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [] }),
+    budget: { gatherMs: 300, maxSearches: 3, searchTimeoutMs: 5_000, analysisGraceMs: 200 },
+    model: {
+      async generateJson(request: ModelJsonRequest) {
+        if (request.purpose === "extract_claims") return { claims: [claim] };
+        throw new Error(`Unexpected model call: ${request.purpose}`);
+      },
+    },
+    search: {
+      // Never answers; only gives up when the budget aborts it.
+      search(_query, options) {
+        searches += 1;
+        return new Promise((_resolve, reject) => options?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+      },
+    },
+    fetcher: { async fetch() { throw new Error("Network unavailable."); } },
+    id: () => "case-budget",
+    now: () => new Date("2026-12-19T00:00:00.000Z"),
+  });
+
+  const started = Date.now();
+  const result = await harness.run({ text: claim, urls: ["https://example.com/"] });
+  assert.ok(Date.now() - started < 2_000, `took ${Date.now() - started}ms`);
+  assert.ok(searches <= 3, `ran ${searches} searches`);
+  assert.equal(result.claims[0]?.finding, "unverified");
+  assert.ok(result.limitations.some((limitation) => /stopped looking/.test(limitation)));
+});
