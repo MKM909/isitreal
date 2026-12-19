@@ -134,7 +134,10 @@ function buildFindingSummary(result: InvestigationResponse): string {
   const labels = [...findingCounts].map(([finding, count]) => `${count} ${finding.replaceAll("_", " ")} claim${count === 1 ? "" : "s"}`);
   const linkCount = result.links.filter((link) => link.risk === "malicious" || link.risk === "suspicious").length;
   if (linkCount > 0) labels.push(`${linkCount} suspicious link${linkCount === 1 ? "" : "s"}`);
-  return `The check found ${labels.join(" and ") || "a high-risk warning"}. I checked ${result.sources.length} source${result.sources.length === 1 ? "" : "s"}; the sources and advice are included here.`;
+  const sourceNote = result.sources.length > 0
+    ? `I checked ${result.sources.length} source${result.sources.length === 1 ? "" : "s"}; they are listed here with the advice I gave.`
+    : "The advice I gave is included here.";
+  return `The check found ${labels.join(" and ") || "a high-risk warning"}. ${sourceNote}`;
 }
 
 export function sanitizeAlertSourceUrl(value: string): string | null {
