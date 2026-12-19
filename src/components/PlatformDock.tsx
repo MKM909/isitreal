@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { siteConfig } from "@/lib/site-config";
 
@@ -69,81 +69,41 @@ function XIcon() {
   );
 }
 
-/* ── Dock with macOS-style magnification ── */
+/* ── Rotating app slot ── */
 
-const BASE = 60; // resting icon size, px
-const PEAK = 92; // size directly under the cursor
-const REACH = 150; // how far (px) the swell spreads either side of the cursor
-
-type App = { name: string; status: string; icon: ReactNode; live?: boolean };
+type App = { name: string; status: string; icon: ReactNode };
 
 const APPS: App[] = [
-  { name: "WhatsApp", status: "Live now", icon: <WhatsAppIcon />, live: true },
+  { name: "WhatsApp", status: "Live now", icon: <WhatsAppIcon /> },
   { name: "Instagram", status: "Coming next", icon: <InstagramIcon /> },
   { name: "Telegram", status: "Coming next", icon: <TelegramIcon /> },
   { name: "X", status: "Coming next", icon: <XIcon /> },
 ];
 
-function sizeFor(distance: number | null) {
-  if (distance === null) return BASE;
-  const t = Math.max(0, 1 - Math.abs(distance) / REACH);
-  // cosine ease gives the soft bell curve of the real Dock
-  return BASE + (PEAK - BASE) * (0.5 - 0.5 * Math.cos(Math.PI * t));
-}
-
-function Dock() {
-  const [mouseX, setMouseX] = useState<number | null>(null);
-  const iconRefs = useRef<(HTMLLIElement | null)[]>([]);
-
-  function distanceTo(index: number) {
-    const el = iconRefs.current[index];
-    if (mouseX === null || !el) return null;
-    const rect = el.getBoundingClientRect();
-    return mouseX - (rect.left + rect.width / 2);
-  }
-
-  return (
-    <ul
-      aria-label="Where Ava works"
-      onMouseMove={(event) => setMouseX(event.clientX)}
-      onMouseLeave={() => setMouseX(null)}
-      className="mx-auto flex h-[84px] w-max items-end gap-3 rounded-[1.6rem] bg-[#ececec] px-3 pb-3 sm:gap-4"
-    >
-      {APPS.map((app, index) => {
-        const size = sizeFor(distanceTo(index));
-        return (
-          <li
-            key={app.name}
-            ref={(el) => {
-              iconRefs.current[index] = el;
-            }}
-            className="group relative flex flex-col items-center"
-          >
-            <span className="pointer-events-none absolute -top-9 whitespace-nowrap rounded-md bg-white/95 px-2 py-1 text-[11px] font-medium text-neutral-700 opacity-0 shadow-sm ring-1 ring-black/5 transition-opacity duration-150 group-hover:opacity-100" style={sans}>
-              {app.name} · {app.status}
-            </span>
-            <span
-              className={`block overflow-hidden rounded-[22%] shadow-[0_2px_6px_rgba(0,0,0,0.12)] transition-[width,height] duration-100 ease-out ${app.live ? "" : "grayscale-[35%] opacity-80"}`}
-              style={{ width: size, height: size }}
-              role="img"
-              aria-label={`${app.name}: ${app.status}`}
-            >
-              {app.icon}
-            </span>
-            <span className={`absolute -bottom-2 h-1 w-1 rounded-full ${app.live ? "bg-neutral-500" : "bg-transparent"}`} aria-hidden />
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
+const TODAY_MS = 5000; // WhatsApp holds for 5 seconds
+const NEXT_MS = 1800; // each "coming next" app holds this long
 
 export function PlatformDock() {
+  const [index, setIndex] = useState(0);
+  const [previous, setPrevious] = useState<number | null>(null);
+  const [hovered, setHovered] = useState(false);
+  const isToday = index === 0;
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setPrevious(index);
+      setIndex((index + 1) % APPS.length);
+    }, isToday ? TODAY_MS : NEXT_MS);
+    return () => clearTimeout(timer);
+  }, [index, isToday]);
+
+  const current = APPS[index];
+
   return (
     <section className="bg-[#f7f7f7] px-4 pb-20 pt-16 text-center sm:px-6 sm:pb-28 sm:pt-24 lg:px-8">
       <h2 className="text-4xl leading-[1.12] tracking-tight sm:text-5xl lg:text-6xl" style={serif}>
-        <span className="block text-[#393737]">Today on WhatsApp.</span>
-        <span className="block text-[#d9d9d9]">Tomorrow, everywhere.</span>
+        <span className={`block transition-colors duration-700 ${isToday ? "text-[#393737]" : "text-[#d9d9d9]"}`}>Today on WhatsApp.</span>
+        <span className={`block transition-colors duration-700 ${isToday ? "text-[#d9d9d9]" : "text-[#393737]"}`}>Tomorrow, everywhere.</span>
       </h2>
       <p className="mx-auto mt-6 max-w-md text-base leading-relaxed text-[#6c6b6b] sm:text-[17px]" style={sans}>
         Ava works through WhatsApp today.
@@ -164,8 +124,39 @@ export function PlatformDock() {
           </svg>
         </span>
       </a>
+
       <div className="mt-14 sm:mt-16">
-        <Dock />
+        <div
+          className="group relative mx-auto flex w-max flex-col items-center rounded-[1.6rem] bg-[#ececec] p-3"
+          onMouseEnter={() => setHovered(true)}
+          onMouseLeave={() => setHovered(false)}
+        >
+          <span className="pointer-events-none absolute -top-9 whitespace-nowrap rounded-md bg-white/95 px-2 py-1 text-[11px] font-medium text-neutral-700 opacity-0 shadow-sm ring-1 ring-black/5 transition-opacity duration-150 group-hover:opacity-100" style={sans}>
+            {current.name} · {current.status}
+          </span>
+          {/* Fixed window: the outgoing icon slides up and out, the next slides up from below. */}
+          <span
+            className={`relative block h-[64px] w-[64px] overflow-hidden rounded-[22%] shadow-[0_2px_6px_rgba(0,0,0,0.12)] transition-transform duration-200 ease-out ${hovered ? "scale-125" : ""}`}
+            role="img"
+            aria-label={`${current.name}: ${current.status}`}
+            aria-live="polite"
+          >
+            {APPS.map((app, i) => {
+              const state = i === index ? "current" : i === previous ? "leaving" : "waiting";
+              return (
+                <span
+                  key={app.name}
+                  className={`absolute inset-0 ${state === "waiting" ? "" : "transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"}`}
+                  style={{ transform: state === "current" ? "translateY(0)" : state === "leaving" ? "translateY(-110%)" : "translateY(110%)" }}
+                  aria-hidden
+                >
+                  {app.icon}
+                </span>
+              );
+            })}
+          </span>
+          <span className={`mt-1.5 h-1 w-1 rounded-full transition-colors duration-500 ${isToday ? "bg-neutral-500" : "bg-transparent"}`} aria-hidden />
+        </div>
       </div>
     </section>
   );
