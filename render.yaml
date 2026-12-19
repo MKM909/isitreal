@@ -11,10 +11,9 @@ services:
     envVars:
       - key: NODE_VERSION
         value: 20.18.1
-      # Keep the bot off while it runs on the local PC: one WhatsApp session, one owner.
-      # Flip to "true" only after the local bot is stopped and the session is imported.
+      # The bot runs here. Never run the local bot at the same time: one WhatsApp session, one owner.
       - key: WHATSAPP_BOT_ENABLED
-        value: "false"
+        value: "true"
       # Free plan has no disk: the linked WhatsApp session and group settings live in Supabase.
       - key: WHATSAPP_SESSION_STORE
         value: supabase
