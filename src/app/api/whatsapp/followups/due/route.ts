@@ -44,7 +44,7 @@ export async function POST(request: Request): Promise<Response> {
             `Recent conversation (oldest first):\n${context.turns.slice(-12).map((turn) => `${turn.role === "user" ? "Them" : "You"} (${turn.at.slice(0, 16).replace("T", " ")}): ${turn.text}`).join("\n") || "(none)"}`,
             `Where: ${followUp.isGroup ? "a WhatsApp group" : "their private chat with you"}`,
           ].filter(Boolean).join("\n\n"),
-          maxTokens: 400,
+          maxTokens: 1_000,
           temperature: 0.6,
         })).trim();
         if (!raw || /^SKIP\b/i.test(raw)) {

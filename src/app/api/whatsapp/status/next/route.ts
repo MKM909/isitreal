@@ -82,7 +82,7 @@ async function composeAlert(patterns: Awaited<ReturnType<ProactiveStore["recentR
       `Recent public reports:\n${news.map((entry, index) => `news ${index + 1}: ${entry}`).join("\n") || "(none)"}`,
       `Your recent Status posts (don't repeat):\n${recent.map((post) => `- ${post.kind}: ${post.topic}`).join("\n") || "(none)"}`,
     ].join("\n\n"),
-    maxTokens: 500,
+    maxTokens: 1_500,
     temperature: 0.4,
   });
   const draft = parseStatusDraft(raw, "alert");
@@ -105,7 +105,7 @@ async function composeTip(patterns: Awaited<ReturnType<ProactiveStore["recentRis
       `Recent public reports:\n${news.map((entry, index) => `news ${index + 1}: ${entry}`).join("\n") || "(none)"}`,
       `Your recent posts (don't repeat these topics):\n${recent.map((post) => `- ${post.kind}: ${post.topic}`).join("\n") || "(none)"}`,
     ].join("\n\n"),
-    maxTokens: 500,
+    maxTokens: 1_500,
     temperature: 0.7,
   });
   const draft = parseStatusDraft(raw, "tip");
