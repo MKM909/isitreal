@@ -27,6 +27,7 @@ import { randomUUID } from "node:crypto";
 import { selectWhatsAppWebVersion } from "./wa-version";
 import { KeyedWorkQueue } from "./keyed-work-queue";
 import { ActiveDmInboxWork, DurableDmInbox } from "./dm-inbox";
+import { DmActivityLedger, UNATTENDED_DM_SCAN_INTERVAL_MS, dmActivityMessageKey, planUnattendedDmRecovery } from "./dm-activity";
 import { fileSaveDisposition, FileSaveTracker, isClearSavedFileRequest, isExplicitFileResend, isExplicitFileSaveRequest, needsFileClarification, RecentFileDeliveryTracker, shouldPauseAfterBackgroundWork, staleSaveReply } from "./file-delivery";
 
 const MAX_QUEUED_MESSAGES = 20;
@@ -152,6 +153,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   // Every DM is persisted before queue admission. Per-chat tails preserve arrival order while
   // distinct chats are processed concurrently. In-flight keys prevent the recovery scan duplicating work.
   let dmInbox: DurableDmInbox<WAMessage> | undefined;
+  let dmActivity: DmActivityLedger<WAMessage> | undefined;
   const activeInboxWork = new ActiveDmInboxWork();
   const admissionTails = new Map<string, Promise<void>>();
   // Abuse limits: one person (or one busy group) can't run up the model quota for everyone else.
@@ -173,6 +175,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       const pendingJids = new Set(pending.map((entry) => entry.jid));
       const due = pending.filter((entry) => entry.nextAttemptAt <= Date.now()).slice(0, MAX_QUEUED_MESSAGES * 10);
       for (const entry of due) {
+        await dmActivity?.recordInbound(entry.jid, entry.id, entry.stored, entry.receivedAt).catch(() => undefined);
         if (activeInboxWork.has(entry.key)) continue;
         if (queueDepth >= MAX_QUEUED_MESSAGES || directWorkQueue.pending >= MAX_QUEUED_MESSAGES) continue;
         if (!perPerson.take(entry.jid) || !overall.take("all")) continue;
@@ -218,6 +221,36 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       recoveryBusy = false;
     }
   };
+  let unattendedRecoveryBusy = false;
+  const scanUnattendedDms = async (socket: WASocket): Promise<void> => {
+    if (!sessionStore || !dmInbox || !dmActivity || unattendedRecoveryBusy) return;
+    unattendedRecoveryBusy = true;
+    try {
+      const [chats, pending] = await Promise.all([dmActivity.listActive(), dmInbox.listPending()]);
+      const pendingMessageKeys = new Set(pending.map((entry) => dmActivityMessageKey(entry.jid, entry.id)));
+      const recovery = planUnattendedDmRecovery(chats, pendingMessageKeys);
+      let recovered = 0;
+      for (const task of recovery) {
+        if (queueDepth >= MAX_QUEUED_MESSAGES || directWorkQueue.pending >= MAX_QUEUED_MESSAGES) break;
+        if (chatWork.get(task.jid)) continue;
+        if (!perPerson.take(task.jid) || !overall.take("all")) continue;
+        const inbox = await dmInbox.save(task.jid, task.id, task.message, task.receivedAt).catch(() => null);
+        if (!inbox || activeInboxWork.has(inbox.key)) continue;
+        if (queueDirectMessage(socket, task.jid, task.message, undefined, inbox.key)) {
+          pendingMessageKeys.add(dmActivityMessageKey(task.jid, task.id));
+          recovered += 1;
+        }
+      }
+      if (chats.length) {
+        const messagesRead = chats.reduce((sum, chat) => sum + chat.messages.length, 0);
+        console.info(`Unattended DM sweep checked ${chats.length} active private chat(s), read ${messagesRead} recent message(s), and recovered ${recovered} unanswered message(s).`);
+      }
+    } catch (error) {
+      console.warn(`The unattended WhatsApp DM sweep failed: ${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}`);
+    } finally {
+      unattendedRecoveryBusy = false;
+    }
+  };
   const limitNoticeSent = new RateLimiter([{ max: 1, windowMs: 60 * 60_000 }]);
   // Messages the bot sent, kept so WhatsApp can ask for a re-send when a phone couldn't decrypt one.
   // Without this, people see "Waiting for this message" forever and think the bot never answered.
@@ -246,7 +279,10 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     sessionStore = new SessionKeyValueStore(client, process.env.WHATSAPP_SESSION_ID?.trim() || "default");
     console.log("WhatsApp session is stored in Supabase.");
   }
-  if (sessionStore) dmInbox = new DurableDmInbox<WAMessage>(sessionStore);
+  if (sessionStore) {
+    dmInbox = new DurableDmInbox<WAMessage>(sessionStore);
+    dmActivity = new DmActivityLedger<WAMessage>(sessionStore);
+  }
   const groups = new MonitoredGroupStore(sessionStore
     ? { load: () => sessionStore!.read("monitored-groups"), save: (list) => sessionStore!.writeMany([["monitored-groups", list]]) }
     : fileGroupPersistence(resolve(authDirectory, "monitored-groups.json")));
@@ -268,7 +304,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
 
   const sendText = (socket: WASocket, jid: string, text: string, quoted?: WAMessage, mentions?: string[]): Promise<void> => {
     return paced(jid, async () => {
-      rememberSent(await socket.sendMessage(jid, mentions?.length ? { text, mentions } : { text }, quoted ? { quoted } : undefined));
+      const sent = await socket.sendMessage(jid, mentions?.length ? { text, mentions } : { text }, quoted ? { quoted } : undefined);
+      rememberSent(sent);
+      if (sent?.key.id && !isGroupJid(jid)) {
+        void dmActivity?.recordOutbound(jid, sent.key.id, quoted?.key.id ?? undefined)
+          .catch(() => console.warn("A private WhatsApp reply could not be added to the recovery ledger."));
+      }
     });
   };
 
@@ -277,6 +318,10 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     return paced(jid, async () => {
       const sent = await socket.sendMessage(jid, content, quoted ? { quoted } : undefined);
       rememberSent(sent);
+      if (sent?.key.id && !isGroupJid(jid)) {
+        void dmActivity?.recordOutbound(jid, sent.key.id, quoted?.key.id ?? undefined)
+          .catch(() => console.warn("A private WhatsApp reply could not be added to the recovery ledger."));
+      }
       return sent;
     });
   };
@@ -386,11 +431,18 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       if (dmInbox && id && !id.startsWith("catchup-")) {
         try {
           const stored = { ...message, messageTimestamp: Number(message.messageTimestamp) || Math.floor(Date.now() / 1_000) } as WAMessage;
+          await dmActivity?.recordInbound(jid, id, stored, Date.now()).catch(() => {
+            console.warn("A private WhatsApp message could not be added to the recovery ledger.");
+          });
           const saved = await dmInbox.save(jid, id, stored, Date.now() - ageMs(message));
           inboxKey = saved.key;
         } catch (error) {
           console.warn(`WhatsApp DM could not be durably stored; processing it in memory: ${error instanceof Error ? error.message.slice(0, 140) : "unknown error"}`);
         }
+      } else if (dmActivity && id && !id.startsWith("catchup-")) {
+        await dmActivity.recordInbound(jid, id, message, Date.now()).catch(() => {
+          console.warn("A private WhatsApp message could not be added to the recovery ledger.");
+        });
       }
       if (enqueueNow && !queueDirectMessage(socket, jid, message, undefined, inboxKey) && inboxKey) {
         console.warn("WhatsApp DM is safely stored for the next recovery scan because the work queue is full.");
@@ -1097,8 +1149,10 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             finishExchange(entry.startedAt);
             if (inboxKey && dmInbox) {
               try {
-                if (checkCompleted) await dmInbox.complete(inboxKey);
-                else await dmInbox.reschedule(inboxKey);
+                if (checkCompleted) {
+                  await dmInbox.complete(inboxKey);
+                  if (message.key.id) await dmActivity?.markHandled(jid, message.key.id);
+                } else await dmInbox.reschedule(inboxKey);
               } catch (error) {
                 console.warn(`WhatsApp DM recovery state could not be updated: ${error instanceof Error ? error.message.slice(0, 140) : "unknown error"}`);
               }
@@ -1482,7 +1536,10 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       .then(async (outcome) => {
         if (!inboxKey || !dmInbox || outcome === "checking") return;
         try {
-          if (outcome === "complete") await dmInbox.complete(inboxKey);
+          if (outcome === "complete") {
+            await dmInbox.complete(inboxKey);
+            if (message.key.id) await dmActivity?.markHandled(jid, message.key.id);
+          }
           else await dmInbox.reschedule(inboxKey);
         } catch (error) {
           console.warn(`WhatsApp DM recovery state could not be updated: ${error instanceof Error ? error.message.slice(0, 140) : "unknown error"}`);
@@ -1524,6 +1581,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   let proactiveTimer: NodeJS.Timeout | undefined;
   let recoveryTimer: NodeJS.Timeout | undefined;
   let initialRecoveryTimer: NodeJS.Timeout | undefined;
+  let unattendedRecoveryTimer: NodeJS.Timeout | undefined;
+  let initialUnattendedRecoveryTimer: NodeJS.Timeout | undefined;
   let proactiveBusy = false;
   let lastStatusLookAt = 0;
   const followUpsEnabled = process.env.WHATSAPP_FOLLOWUPS?.trim() !== "off";
@@ -1679,12 +1738,19 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         clearInterval(recoveryTimer);
         initialRecoveryTimer = setTimeout(() => { void catchUp(socket); }, 20_000);
         recoveryTimer = setInterval(() => { void catchUp(socket); }, scanIntervalMs);
+        clearTimeout(initialUnattendedRecoveryTimer);
+        clearInterval(unattendedRecoveryTimer);
+        initialUnattendedRecoveryTimer = setTimeout(() => { void scanUnattendedDms(socket); }, 60_000);
+        unattendedRecoveryTimer = setInterval(() => { void scanUnattendedDms(socket); }, UNATTENDED_DM_SCAN_INTERVAL_MS);
+        console.log("Scanning recent activity in all private DMs every 15 minutes (last ten messages per chat, seven-day activity window).");
         updateQrPage(createWhatsAppQrStatusPage("WhatsApp is connected. The pairing QR has been removed."));
         console.log("WhatsApp connected. Direct messages are enabled; groups are checked after an admin sends \"!isitreal on\".");
       }
       if (update.connection === "close") {
         clearTimeout(initialRecoveryTimer);
         clearInterval(recoveryTimer);
+        clearTimeout(initialUnattendedRecoveryTimer);
+        clearInterval(unattendedRecoveryTimer);
         const disconnectError = update.lastDisconnect?.error as Boom | undefined;
         const statusCode = disconnectError?.output?.statusCode;
         const detail = disconnectError?.message;
@@ -1728,6 +1794,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   clearInterval(proactiveTimer);
   clearTimeout(initialRecoveryTimer);
   clearInterval(recoveryTimer);
+  clearTimeout(initialUnattendedRecoveryTimer);
+  clearInterval(unattendedRecoveryTimer);
   activeSocket?.end(undefined);
   await lease?.release();
   await Promise.allSettled([...chatTails.values(), ...checkTails.values()]);
