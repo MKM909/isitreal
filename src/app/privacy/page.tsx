@@ -4,6 +4,16 @@ import { SiteFooter } from "@/components/SiteFooter";
 import { PRIVACY_SECTIONS, PRIVACY_SUMMARY, PRIVACY_UPDATED } from "@/lib/privacy";
 import { siteConfig } from "@/lib/site-config";
 
+const authorLink = "text-[#00965e] underline underline-offset-2 hover:text-[#007a4c]";
+
+/** Turns the builder's name into a link to the portfolio wherever it appears. */
+function withAuthorLink(text: string) {
+  const name = siteConfig.author.name;
+  return text.split(name).flatMap((part, i) =>
+    i === 0 ? [part] : [<a key={i} href={siteConfig.author.url} className={authorLink}>{name}</a>, part],
+  );
+}
+
 const serif = { fontFamily: "var(--font-lora), Georgia, serif" };
 const sans = { fontFamily: "var(--font-inter), sans-serif" };
 
@@ -58,11 +68,11 @@ export default function PrivacyPage() {
             <h2 className="text-2xl tracking-tight text-[#232222] sm:text-[28px]" style={serif}>{section.title}</h2>
             {section.items && (
               <ul className="mt-4 list-disc space-y-2.5 pl-5 text-[16px] leading-[1.65] text-[#4a4848] marker:text-neutral-400">
-                {section.items.map((item) => <li key={item}>{item}</li>)}
+                {section.items.map((item) => <li key={item}>{withAuthorLink(item)}</li>)}
               </ul>
             )}
             {section.paragraphs?.map((p) => (
-              <p key={p} className="mt-4 text-[16px] leading-[1.65] text-[#4a4848]">{p}</p>
+              <p key={p} className="mt-4 text-[16px] leading-[1.65] text-[#4a4848]">{withAuthorLink(p)}</p>
             ))}
           </section>
         ))}
@@ -71,8 +81,9 @@ export default function PrivacyPage() {
           <h2 className="text-2xl tracking-tight text-[#232222] sm:text-[28px]" style={serif}>Contact</h2>
           <p className="mt-4 text-[16px] leading-[1.65] text-[#4a4848]">
             To delete your WhatsApp data yourself, send <code className="rounded bg-white px-1 py-0.5 text-[14px]">!forget</code> to Ava.
-            For anything else, such as a copy of your data, a correction or closing your portal account, contact Micah Okoh through{" "}
-            <a href={siteConfig.author.url} className="text-[#00965e] underline underline-offset-2">micahokoh.cv</a>.
+            For anything else, such as a copy of your data, a correction or closing your portal account, contact{" "}
+            <a href={siteConfig.author.url} className={authorLink}>Micah Okoh</a> through{" "}
+            <a href={siteConfig.author.url} className={authorLink}>micahokoh.cv</a>.
           </p>
         </section>
 
