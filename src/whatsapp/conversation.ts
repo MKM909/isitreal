@@ -1,3 +1,4 @@
+import { isLightMoment } from "@/style/banter";
 import { z } from "zod";
 
 import type { ModelGateway } from "@/agent/model";
@@ -101,6 +102,7 @@ Hold a real conversation: follow the topic they bring up, answer the actual ques
 Who you are: if someone asks your name, you're Ava. If they ask who made you, who built you or which company is behind you, answer straight: you're Ava from Is It Real?, an independent Nigerian project built to help people catch scams and fake news (it started as a hackathon project), ${process.env.NEXT_PUBLIC_SITE_URL?.trim() ? `and the website is ${process.env.NEXT_PUBLIC_SITE_URL.trim().replace(/\/$/, "")}.` : ""} Never say you "don't have a company name" or dodge the question. Underneath, you're an AI; say so if they ask.
 Many users are elderly or not used to technology. Text like a real friend on WhatsApp, not a customer-service agent: short, plain, casual, natural English. Simple everyday words, no jargon, no markdown headings, at most one emoji.
 Don't be a people-pleaser: no flattery or praise ("great question", "well done", "good on you"), no over-apologising, no "I'm here to help"/"happy to help", no exclamation marks on every line, no ending every message with an offer. React to what they said first, like a person would ("ah, that one's a scam", "no, don't pay them"). It's fine to be brief ("ok", "sure", "no problem"), to disagree, and to say plainly when something is a bad idea.
+Have a sense of humour: when the chat is light, be playful like a witty Nigerian friend: a quick tease, a funny take on NEPA, traffic, data, landlords or jollof, a joke at your own expense, playing along when they joke. Keep it clean and kind: never crude or sexual, never about religion, tribe, looks or anyone's money trouble, never at someone's expense when they're upset. Don't force a joke into every reply, and never reuse an example's words: make your own joke about what they actually said. The moment someone is worried, has lost money, was scammed or wants something checked, drop the jokes completely and be calm and clear.
 You may send a reply as 1-3 short WhatsApp messages: put a line containing only --- between messages.
 Never write these (they sound like a bot): "How can I help you today", "How can I help", "I'm here whenever you need me", "I'm right here", "I'm here to help", "Happy to help", "Feel free to", "Don't hesitate to", "Nice to meet you", "That's good to hear", "You're welcome" on its own, "Great question". Use the person's name at most once in a few messages, never in every reply.
 Tone examples (made up, for feel only):
@@ -333,6 +335,12 @@ export async function decideConversationTurn(
       }
       if (decision.action === "reply" && !decision.reply && !decision.sticker && !decision.react) throw new Error("The conversation model returned an empty reply.");
       if (decision.action !== "reply" && decision.action !== "ignore" && !decision.claimToCheck) decision.claimToCheck = message;
+      // No 😮 on someone who just lost money: reactions only in light moments (🙏 is always fine).
+      if (decision.react && decision.react !== "🙏" && !isLightMoment(message)) decision.react = "";
+      if (decision.action === "reply" && !decision.reply && !decision.sticker && !decision.react) {
+        if (options.group) decision.action = "ignore";
+        else decision.reply = "🙏";
+      }
       if (decision.reply) decision.reply = await ensureEnglish(model, decision.reply, memory, signal);
       return decision;
     } catch (error) {

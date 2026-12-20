@@ -2,6 +2,7 @@ import "server-only";
 
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { describeStyleProfile, type StyleExample, type StyleProfile } from "./pipeline";
+import { banterExamples } from "./banter";
 import { formatStyleExamples, StyleRetriever } from "./retriever";
 
 interface LoadedStyle { retriever: StyleRetriever; profile: StyleProfile | null }
@@ -36,10 +37,12 @@ async function loadStyle(): Promise<LoadedStyle | null> {
 /** Tone guidance for one incoming message: measured style plus a few real exchanges like it. */
 export async function styleGuidanceFor(message: string): Promise<{ profile: string; examples: string } | undefined> {
   const style = await loadStyle();
-  if (!style) return undefined;
-  const examples = style.retriever.retrieve(message.replace(/^[^:]{1,60}:\s*/, ""), 4);
+  const said = message.replace(/^[^:]{1,60}:\s*/, "");
+  // Real exchanges for rhythm, plus (only when the chat is light) a couple of Ava's playful ones.
+  const examples = [...(style?.retriever.retrieve(said, 3) ?? []), ...banterExamples(said, 2)];
+  if (!style && !examples.length) return undefined;
   return {
-    profile: style.profile ? describeStyleProfile(style.profile) : "",
+    profile: style?.profile ? describeStyleProfile(style.profile) : "",
     examples: formatStyleExamples(examples),
   };
 }

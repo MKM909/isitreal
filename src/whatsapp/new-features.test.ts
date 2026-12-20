@@ -87,3 +87,10 @@ test("reads one emoji reaction from the model's answer", async () => {
   assert.equal(parsed.react, "😂");
   assert.equal(parsed.reply, "");
 });
+
+test("playful examples only show up when the chat is light", async () => {
+  const { banterExamples, isLightMoment } = await import("../style/banter");
+  assert.ok(banterExamples("light don go again 😩").length > 0);
+  assert.equal(isLightMoment("I think I was scammed, I paid 50k"), false);
+  assert.equal(banterExamples("they hacked my account, help me").length, 0);
+});
