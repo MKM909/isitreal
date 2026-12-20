@@ -110,7 +110,7 @@ const harness = createInvestigationHarness({
           provider: "brave",
         }];
       }
-      if (query.includes("site:services.gov.ng")) {
+      if (query.includes("site:gov.ng")) {
         return [{
           title: `Synthetic government notice ${caseId}`,
           url: `https://services.gov.ng/news/${caseId}`,
@@ -118,10 +118,10 @@ const harness = createInvestigationHarness({
           provider: "brave",
         }];
       }
-      if (query.includes("site:channelstv.com")) {
+      if (query.includes("site:premiumtimesng.com")) {
         return [{
           title: `Synthetic newsroom report ${caseId}`,
-          url: `https://channelstv.com/news/${caseId}`,
+          url: `https://premiumtimesng.com/news/${caseId}`,
           description: `${caseId} synthetic newsroom evidence.`,
           provider: "brave",
         }];

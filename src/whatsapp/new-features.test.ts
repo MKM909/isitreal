@@ -106,3 +106,29 @@ test("matches a typed name to a group member, typos included, without matching s
   assert.equal(nameMatchScore("jo", "Joy"), 0);
   assert.equal(nameMatchScore("ade", "Adebayo"), 0);
 });
+
+test("a short message said to Ava gets a fitting reaction instead of silence", async () => {
+  const { reactionFor } = await import("./conversation");
+  assert.equal(reactionFor("lol"), "😂");
+  assert.equal(reactionFor("[They sent a sticker: a cat rolling its eyes (sassy)]"), "😏");
+  assert.equal(reactionFor("thanks Ava"), "🙏");
+  assert.equal(reactionFor("[The last messages in the group:\nTunde: lol]\n\nok"), "👍");
+});
+
+test("sticker moods match by meaning and still reject unrelated moods", async () => {
+  const { scoreStickerMatch } = await import("./sticker-matching");
+  assert.equal(scoreStickerMatch("lol", "laughing"), 2);
+  assert.equal(scoreStickerMatch("taunting", "sassy eye roll"), 2);
+  assert.equal(scoreStickerMatch("thanks", "grateful bow"), 2);
+  assert.equal(scoreStickerMatch("sad", "laughing"), 0);
+});
+
+test("group reply loop protection lets active chats continue and resets by time and sender", async () => {
+  const { createGroupLoopGuard } = await import("./message-utils");
+  const shouldStop = createGroupLoopGuard(12, 180_000);
+  for (let turn = 0; turn < 12; turn += 1) assert.equal(shouldStop("group", "person-a", turn * 1_000), false);
+  assert.equal(shouldStop("group", "person-a", 12_001), true);
+  assert.equal(shouldStop("group", "person-b", 12_001), false);
+  assert.equal(shouldStop("other-group", "person-a", 12_001), false);
+  assert.equal(shouldStop("group", "person-a", 200_001), false);
+});

@@ -359,3 +359,16 @@ export function nameMatchScore(typed: string, name: string): number {
   const allowed = wanted.length <= 5 ? 1 : 2;
   return words.some((word) => word.length >= 3 && editDistance(wanted, word) <= allowed) ? 1 : 0;
 }
+
+/** Stops runaway bot loops per sender without silencing a fast, ordinary group chat. */
+export function createGroupLoopGuard(maxAttempts = 12, windowMs = 3 * 60_000): (chatId: string, sender: string | undefined, now?: number) => boolean {
+  const attempts = new Map<string, number[]>();
+  return (chatId, sender, now = Date.now()) => {
+    const key = `${chatId}|${sender ?? "?"}`;
+    const recent = (attempts.get(key) ?? []).filter((at) => now - at < windowMs);
+    if (recent.length >= maxAttempts) { attempts.set(key, recent); return true; }
+    attempts.set(key, [...recent, now]);
+    if (attempts.size > 1_000) attempts.delete(attempts.keys().next().value as string);
+    return false;
+  };
+}

@@ -7,7 +7,7 @@ import { loadEnvConfig } from "@next/env";
 import pino from "pino";
 
 import type { InvestigationResponse } from "@/agent/contracts";
-import { avaLikeFirstName, mistypesAvaName, nameMatchScore, collectHttpUrls, findAudioMessage, findContacts, findMediaMessage, findStickerMessage, formatInvestigationReply, hasUserContent, looksLikeFollowUp, mentionsAvaByName, parseWhatsAppMessageContent } from "./message-utils";
+import { avaLikeFirstName, createGroupLoopGuard, mistypesAvaName, nameMatchScore, collectHttpUrls, findAudioMessage, findContacts, findMediaMessage, findStickerMessage, formatInvestigationReply, hasUserContent, looksLikeFollowUp, mentionsAvaByName, parseWhatsAppMessageContent } from "./message-utils";
 import { waitForConnectionClose } from "./connection-lifecycle";
 import { createProgressMessageSelector, INITIAL_INVESTIGATION_ACKNOWLEDGEMENT } from "./progress-messages";
 import { createWhatsAppQrPage, createWhatsAppQrStatusPage } from "./qr-html";
@@ -25,6 +25,7 @@ import { postStatusByLid } from "@/whatsapp/status-relay";
 import { createSessionStoreClient, SessionKeyValueStore, SessionLease, useSupabaseAuthState } from "./supabase-auth-state";
 import { randomUUID } from "node:crypto";
 import { selectWhatsAppWebVersion } from "./wa-version";
+import { KeyedWorkQueue } from "./keyed-work-queue";
 
 const MAX_QUEUED_MESSAGES = 20;
 const MIN_OUTBOUND_INTERVAL_MS = 2_500;
@@ -107,6 +108,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   let queueDepth = 0;
   // One queue per chat: messages from the same person stay in order, different people run in parallel.
   const chatTails = new Map<string, Promise<void>>();
+  // Admission happens before sticker review, image preparation or any other async preprocessing.
+  const directWorkQueue = new KeyedWorkQueue(MAX_QUEUED_MESSAGES);
   // Checks run in their own lane per chat, so the conversation lane stays free for follow-ups.
   const checkTails = new Map<string, Promise<void>>();
   const activeChecks = new Map<string, Array<{ claim: string; startedAt: number }>>();
@@ -176,7 +179,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     for (const key of await sessionStore.keysWithPrefix("pending-").catch(() => [] as string[])) {
       const jid = key.slice("pending-".length);
       const entry = await sessionStore.read(key).catch(() => null) as { id: string; at: number; stored?: WAMessage } | null;
-      const busy = pendingIds.has(jid) || chatTails.has(jid);
+      const busy = pendingIds.has(jid) || chatTails.has(jid) || directWorkQueue.has(jid);
       if (!busy) await sessionStore.writeMany([[key, null]]).catch(() => undefined);
       if (!entry?.stored || busy || seenMessageIds.has(entry.id) || Date.now() - entry.at > 24 * 60 * 60_000) continue;
       caughtUp.add(jid);
@@ -191,7 +194,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       ? await callServiceApi<{ chats: Array<{ jid: string; at: string }> }>(apiUrl, apiToken, "/api/whatsapp/unanswered", { jids: candidates.slice(0, 5_000) }, 60_000).catch(() => null)
       : null;
     for (const chat of owed?.chats ?? []) {
-      if (caughtUp.has(chat.jid) || caughtUp.has(`${chat.jid}@${chat.at}`) || chatTails.has(chat.jid) || pendingIds.has(chat.jid)) continue;
+      if (caughtUp.has(chat.jid) || caughtUp.has(`${chat.jid}@${chat.at}`) || chatTails.has(chat.jid) || directWorkQueue.has(chat.jid) || pendingIds.has(chat.jid)) continue;
       caughtUp.add(`${chat.jid}@${chat.at}`);
       enqueueMessage(socket, {
         key: { remoteJid: chat.jid, id: `catchup-${Date.now()}-${count}`, fromMe: false },
@@ -267,16 +270,9 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   const MAX_SAVE_BYTES = 15 * 1024 * 1024;
 
   // Loop breaker: two bots (or one very chatty person) can keep a group thread going forever.
-  const groupReplies = new Map<string, number[]>();
-  const groupReplyLoop = (jid: string, sender: string | undefined): boolean => {
-    const key = `${jid}|${sender ?? "?"}`;
-    const now = Date.now();
-    const recent = (groupReplies.get(key) ?? []).filter((at) => now - at < 3 * 60_000);
-    if (recent.length >= 4) { groupReplies.set(key, recent); return true; }
-    groupReplies.set(key, [...recent, now]);
-    if (groupReplies.size > 1_000) groupReplies.delete(groupReplies.keys().next().value as string);
-    return false;
-  };
+  // A lively conversation can pass four turns quickly; only 12 replies to one person in 3m
+  // is treated as a likely loop. Separate people and groups keep separate histories.
+  const groupReplyLoop = createGroupLoopGuard(12, 3 * 60_000);
 
   const groupNames = new Map<string, string>();
   const groupName = async (socket: WASocket, jid: string): Promise<string> => {
@@ -354,7 +350,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       const jid = message.key.remoteJid!;
       try {
         if (isGroupJid(jid)) await processGroupMessage(socket, jid, message);
-        else await processDirectMessage(socket, jid, message);
+        else queueDirectMessage(socket, jid, message);
       } catch {
         console.warn("A WhatsApp message could not be processed.");
       }
@@ -384,7 +380,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       chatGen.set(jid, (chatGen.get(jid) ?? 0) + 1);
       markPending(jid, message);
       if (chatGen.size > 5_000) chatGen.delete(chatGen.keys().next().value as string);
-      void processDirectMessage(socket, jid, message).catch(() => console.warn("A WhatsApp message could not be processed."));
+      void queueDirectMessage(socket, jid, message);
       return;
     }
     // In groups, an @mention of the bot (or a reply to one of its messages) is a direct question: answer now.
@@ -425,7 +421,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     // Mid-conversation with her: their next messages go to her (with the thread) without her name,
     // and she decides if each one is for her. Outside the window nothing reaches the model.
     const followingUp = Boolean(followKey && (groupFollowUps.get(followKey) ?? 0) > Date.now()
-      && (ownText?.trim() || parseWhatsAppMessageContent(message.message).isImage)
+      && (ownText?.trim() || parseWhatsAppMessageContent(message.message).isImage || findStickerMessage(message.message))
       && (!context.quotedMessage || isBotAddressedQuote(context, botIds) || looksLikeFollowUp(ownText)));
     // A mistyped name ("Eav", "avs") gets a quick check, not a full reply: no model, no tokens.
     if (followKey && !tagsSomeoneElse && !offline && namesHere.size === 0 && !mentionsAvaByName(ownText, namesHere) && !isBotAddressed(context, botIds) && mistypesAvaName(ownText)
@@ -471,8 +467,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       const image = ownIsImage ? message
         : quotedIsImage ? { key: { ...message.key, id: undefined }, message: context.quotedMessage } as WAMessage
         : undefined;
-      void processDirectMessage(socket, jid, message, { sender, name: displayNameForModel(message.pushName), text, image, audio: quotedAudio, tagged: tagged.map(({ name, jid: taggedJid }) => ({ name, jid: taggedJid })) })
-        .catch(() => console.warn("A WhatsApp group mention could not be processed."));
+      // Spoken to directly (tag, reply to her, her name): she never goes silent, at worst she reacts.
+      const addressed = isBotAddressed(context, botIds) || mentionsAvaByName(ownText, namesHere);
+      // Sticker review runs inside the ordered chat lane; a slow review cannot let a later reply pass it.
+      const groupSticker = Boolean(findStickerMessage(message.message) && !own.trim());
+      const finalText = groupSticker ? `${windowNote}${recentThread(jid)}[They sent a sticker: a sticker]` : text;
+      void queueDirectMessage(socket, jid, message, { sender, name: displayNameForModel(message.pushName), text: finalText, image, audio: quotedAudio, tagged: tagged.map(({ name, jid: taggedJid }) => ({ name, jid: taggedJid })), addressed: addressed || followingUp, sticker: groupSticker });
       return;
     }
     // Stickers in groups grow Ava's library (reviewed first); they never get a reply on their own.
@@ -662,14 +662,17 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   /** Sends one of Ava's approved stickers for a mood (quietly does nothing if there isn't one). */
   const sendSticker = async (socket: WASocket, jid: string, mood: string): Promise<void> => {
     const picked = await callServiceApi<{ sticker: { mood: string; dataBase64: string } | null }>(apiUrl, apiToken, "/api/whatsapp/stickers/pick", { mood: mood.slice(0, 60) }).catch(() => null);
-    if (!picked?.sticker) return;
+    if (!picked?.sticker) { console.info(`No sticker in the library for "${mood.slice(0, 30)}".`); return; }
     await sendMedia(socket, jid, { sticker: Buffer.from(picked.sticker.dataBase64, "base64") });
+    console.info(`Sent a sticker (${picked.sticker.mood}).`);
   };
 
   /** Reviews a sticker someone sent (once per sticker); returns what it shows, or null. */
   // Group members whose first name is one of Ava's spellings, and who she is mid-conversation with.
   const groupAvaNames = new Map<string, Set<string>>();
   const groupFollowUps = new Map<string, number>();
+  // How many messages each chat has in hand right now (queued or being answered).
+  const chatWork = new Map<string, number>();
   // The last few messages in each group (memory only, never stored), so Ava has the thread when
   // someone talks to her, and the people seen there, so a tag reads as a name and she can DM them.
   const groupRecent = new Map<string, Array<{ user: string; name: string; text: string; at: number }>>();
@@ -753,7 +756,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     socket: WASocket,
     jid: string,
     message: WAMessage,
-    group?: { sender?: string; name: string; text: string; image?: WAMessage; audio?: WAMessage; tagged?: Array<{ name: string; jid: string }> },
+    group?: { sender?: string; name: string; text: string; image?: WAMessage; audio?: WAMessage; tagged?: Array<{ name: string; jid: string }>; addressed?: boolean; sticker?: boolean },
   ): Promise<void> => {
     const parsed = group ? { text: group.text, isImage: false } : parseWhatsAppMessageContent(message.message);
     const ownAudio = group ? null : findAudioMessage(message.message);
@@ -781,7 +784,9 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     }
     const fileOnly = Boolean(ownMedia && !ownMedia.voiceNote && ownMedia.kind !== "image" && (ownMedia.kind !== "audio" || !audioSource));
     // A sticker they sent: reviewed once (Ava may reuse safe ones), and she reacts to what it shows.
-    const stickerNote = !group && !parsed.text && findStickerMessage(message.message) ? await learnSticker(socket, message) : null;
+    // (Even if the review fails, a sticker is still answered: it's a reaction, not nothing.)
+    const stickerNote = findStickerMessage(message.message) && (!group || group.sticker)
+      ? (await learnSticker(socket, message).catch(() => null)) ?? "a sticker" : null;
     const contactCards = !group ? findContacts(message.message) : [];
     if (!parsed.text && !imageSource && !audioSource && !fileOnly && !stickerNote && !contactCards.length) { if (!group) clearPending(jid, message); return; }
     const speakerIds = group ? personIds(message.key as Parameters<typeof personIds>[0], group.sender ?? message.participant) : [];
@@ -796,7 +801,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     const quotedText = !group && !statusReply && replyContext?.quotedMessage ? parseWhatsAppMessageContent(replyContext.quotedMessage).text : null;
     const quotedFromBot = Boolean(quotedText && isBotAddressedQuote(replyContext!, [socket.user?.id ?? "", socket.user?.lid ?? ""]));
     // Long pastes are cut: a real message to check fits easily, and it caps what one message can cost.
-    let text = (parsed.text ?? (stickerNote ? `[They sent a sticker: ${stickerNote}]` : "")).slice(0, 4_000);
+    let text = (group?.sticker ? group.text.replace("[They sent a sticker: a sticker]", `[They sent a sticker: ${stickerNote ?? "a sticker"}]`)
+      : parsed.text ?? (stickerNote ? `[They sent a sticker: ${stickerNote}]` : "")).slice(0, 4_000);
     let checkStarted = false;
     let turnImage: { base64: string; mimeType: "image/jpeg" | "image/png" | "image/webp" } | undefined;
     // A sticker: Ava sees it (first and last frame for animated ones), so she can react in context.
@@ -805,7 +811,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     const finishExchange = (startedAt: number) => {
       const finalAnswer = answered.filter((line) => !CHECK_ACKS.has(line)).join(" ");
       if (group && finalAnswer) noteForPerson(socket, jid, message, `They asked: "${text.slice(0, 1_500)}". You replied: "${finalAnswer.slice(0, 1_500)}"`);
-      if (!activeChecks.get(jid)?.length) void socket.sendPresenceUpdate("paused", jid).catch(() => undefined);
+      // Another message in this chat may still be in hand: then "typing…" stays on.
+      if (!activeChecks.get(jid)?.length && (chatWork.get(jid) ?? 0) <= 1) void socket.sendPresenceUpdate("paused", jid).catch(() => undefined);
       void socket.sendPresenceUpdate("available").catch(() => undefined);
       console.info(`Answered a WhatsApp ${group ? "group mention" : "DM"} in ${Math.round((Date.now() - startedAt) / 1_000)}s.`);
     };
@@ -878,11 +885,6 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         });
       checkTails.set(jid, checkTail);
     };
-    if (queueDepth >= MAX_QUEUED_MESSAGES) {
-      console.warn("WhatsApp inbox queue is full; incoming request left unprocessed.");
-      return;
-    }
-    queueDepth += 1;
     const chatTail = (chatTails.get(jid) ?? Promise.resolve())
       .then(async () => {
         const startedAt = Date.now();
@@ -1012,6 +1014,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               ...(!group ? { deferReply: true } : {}),
               // Groups: who is speaking, so their own memory and files can help them (and only them).
               ...(group && speakerIds.length ? { speaker: { id: speakerIds[0], aliases: speakerIds.slice(1, 5) } } : {}),
+              ...(group?.addressed ? { addressed: true } : {}),
             },
             turnImage ? 75_000 : undefined,
           ).catch(() => null);
@@ -1028,6 +1031,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               await socket.sendMessage(jid, { react: { text: turn.react, key: message.key } }).catch(() => undefined);
               if (!turn.reply && !turn.sticker) console.info("Reacted to a WhatsApp message.");
             }
+            // No words needed, but a sticker fits (a laugh at a joke): just the sticker.
+            if (turn.action === "ignore" && turn.sticker && !superseded()) { await sendSticker(socket, jid, turn.sticker).catch(() => undefined); return; }
             if (turn.action === "ignore" || (turn.action === "reply" && !turn.reply && !turn.sticker)) {
               if (!turn.react) console.info("Group message needed no reply.");
               return;
@@ -1111,11 +1116,47 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       })
       .catch(() => undefined)
       .finally(() => {
-        queueDepth = Math.max(0, queueDepth - 1);
         if (chatTails.get(jid) === chatTail) chatTails.delete(jid);
         if (!group) clearPending(jid, message);
       });
     chatTails.set(jid, chatTail);
+    // Keep the outer arrival-order lane occupied until this chat's message is actually handled.
+    await chatTail;
+  };
+
+  const queueDirectMessage = (
+    socket: WASocket,
+    jid: string,
+    message: WAMessage,
+    group?: { sender?: string; name: string; text: string; image?: WAMessage; audio?: WAMessage; tagged?: Array<{ name: string; jid: string }>; addressed?: boolean; sticker?: boolean },
+  ): void => {
+    if (queueDepth >= MAX_QUEUED_MESSAGES) {
+      console.warn("WhatsApp inbox queue is full; incoming request left unprocessed.");
+      if (!group && limitNoticeSent.take(jid)) {
+        void sendText(socket, jid, "I've got a few chats to catch up on, so I may be a little slow. I'll reply as soon as I can 🙏").catch(() => undefined);
+      }
+      return;
+    }
+    const queued = directWorkQueue.enqueue(jid, () => processDirectMessage(socket, jid, message, group));
+    if (!queued.accepted) {
+      console.warn("WhatsApp inbox queue is full; incoming request left unprocessed.");
+      return;
+    }
+    queueDepth += 1;
+    chatWork.set(jid, (chatWork.get(jid) ?? 0) + 1);
+    // Typing starts on arrival, including while an earlier item is still being prepared.
+    void socket.sendPresenceUpdate("composing", jid).catch(() => undefined);
+    void queued.done
+      .catch(() => console.warn(group ? "A WhatsApp group mention could not be processed." : "A WhatsApp message could not be processed."))
+      .finally(() => {
+        queueDepth = Math.max(0, queueDepth - 1);
+        const work = (chatWork.get(jid) ?? 1) - 1;
+        if (work > 0) chatWork.set(jid, work);
+        else {
+          chatWork.delete(jid);
+          if (!activeChecks.get(jid)?.length) void socket.sendPresenceUpdate("paused", jid).catch(() => undefined);
+        }
+      });
   };
 
   const stop = () => {

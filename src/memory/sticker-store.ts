@@ -1,5 +1,6 @@
 import "server-only";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { scoreStickerMatch } from "@/whatsapp/sticker-matching";
 
 type AdminClient = ReturnType<typeof createSupabaseAdminClient>;
 export interface StickerRow { id: string; status: "approved" | "rejected"; mood: string; description: string; useWhen: string; publicId: string | null; format: string }
@@ -45,14 +46,11 @@ export class StickerStore {
 
   /** An approved sticker for the mood (exact mood first, then a word match), favouring the less used. */
   async pick(mood: string): Promise<StickerRow | null> {
-    const wanted = mood.toLowerCase().trim();
     const { data } = await this.db.from("whatsapp_stickers").select("id,status,mood,description,use_when,public_id,format,uses")
       .eq("status", "approved").not("public_id", "is", null).limit(MAX_LIBRARY);
     const rows = (data ?? []).map((row) => ({ row: toRow(row), uses: Number(row.uses ?? 0) }));
-    const words = wanted.split(/[\s-]+/).filter((word) => word.length > 2);
-    const score = (entry: { row: StickerRow }) => entry.row.mood === wanted ? 3
-      : words.some((word) => entry.row.mood.includes(word)) ? 2
-      : words.some((word) => `${entry.row.description} ${entry.row.useWhen}`.toLowerCase().includes(word)) ? 1 : 0;
+    // Matched by meaning: "lol" finds a "laughing" sticker, "thanks" a "grateful" one.
+    const score = (entry: { row: StickerRow }) => scoreStickerMatch(mood, entry.row.mood, entry.row.description, entry.row.useWhen);
     const best = rows.filter((entry) => score(entry) > 0).sort((a, b) => score(b) - score(a) || a.uses - b.uses + (Math.random() - 0.5));
     const chosen = best[0]?.row ?? null;
     if (chosen) await this.db.from("whatsapp_stickers").update({ uses: (best[0]!.uses ?? 0) + 1 }).eq("id", chosen.id);

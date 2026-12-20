@@ -59,6 +59,22 @@ test("decision retries a blank model response", async () => {
   assert.equal(calls, 2);
 });
 
+test("group silence guard reacts when short banter is actually addressed to Ava", async () => {
+  const { groupAcknowledgement } = await import("./conversation");
+  for (const [text, reaction] of [["lol", "😂"], ["ok", "👍"], ["👍", "👍"]]) {
+    assert.deepEqual(groupAcknowledgement(text!, false), { action: "ignore", reply: "", claimToCheck: "" });
+    assert.deepEqual(groupAcknowledgement(text!, true), { action: "ignore", reply: "", claimToCheck: "", react: reaction });
+  }
+  assert.equal(groupAcknowledgement("I can't stop laughing at that", true), null);
+  assert.equal(groupAcknowledgement("I clicked the link, what should I do?", true), null);
+  assert.equal(groupAcknowledgement("can you help me please", true), null);
+
+  const model = { generateJson: async () => ({}), generateText: async () => "ACTION: ignore\nCLAIM: none\nREMEMBER: none\nREPLY:" };
+  const decision = await decideConversationTurn(model, { facts: [], cases: [], turns: [] }, "[They sent a sticker: an eye-roll (sassy)]", undefined, { group: true, addressed: true });
+  assert.equal(decision.action, "ignore");
+  assert.equal(decision.react, "😏");
+});
+
 test("forget command", () => {
   assert.ok(FORGET_COMMAND.test("!forget"));
   assert.ok(FORGET_COMMAND.test("/reset"));

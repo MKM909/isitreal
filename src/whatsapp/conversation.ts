@@ -84,6 +84,12 @@ export function isBareAcknowledgement(text: string): boolean {
   return /^(ok+(ay)?|k+|kk|noted|alright|aight|cool|sure|lol+|lmao+|haha+|hehe+|nice|hmm+|yeah|yep|got it|i see|true|fair|same|\s|[.!,]|\p{Extended_Pictographic}|\u200d|\ufe0f)+$/iu.test(text.trim()) && text.trim().length > 0;
 }
 
+/** Group filler can be ignored, but a brief reaction addressed to Ava gets an acknowledgement. */
+export function groupAcknowledgement(text: string, addressed: boolean): { action: "ignore"; reply: ""; claimToCheck: ""; react?: string } | null {
+  if (!isBareAcknowledgement(text)) return null;
+  return { action: "ignore", reply: "", claimToCheck: "", ...(addressed ? { react: reactionFor(text) } : {}) };
+}
+
 export const FORGET_COMMAND = /^[!/](?:forget|forget me|reset)\s*$/i;
 
 const decisionSchema = z.object({
@@ -151,7 +157,7 @@ If you just asked whether they opened a risky link or typed anything in: if they
 "remember": up to 5 short durable facts worth keeping that the person speaking told you: about themselves (name, city, what they do, what they want help with) AND about people, places and things in their life ("David is the user's cousin in Ibadan", "Adimola is the user's friend from uni; her photo is saved as 'Adimola, friend from uni'", "the user's landlord is Mr Bello"). Write each as a standalone fact about "the user". Only what they actually said, never guesses. Never store passwords, ID numbers, bank/card details, health, religion, politics or other sensitive details. Use none when there is nothing new.
 
 Your memory works like a friend's: connect the dots. Use what you remember (below) to understand who and what they mean, and bring it up naturally when it helps ("Is this the same David, your cousin?"). Memory is private to the person it belongs to: in a group you only know the private memory of the person speaking now, use it only to answer them, and never reveal one person's private memory, files or notes to anyone else. If someone else in a group says they know a person the speaker mentioned in that same group, you can note the connection ("oh, so you both know David") from what was said there, nothing more.
-"sticker": you have a small set of fun stickers (moods listed under "Stickers you can send"). Now and then, when the chat is light and a sticker fits better than words (a laugh, a thanks, celebrating, sympathy, a playful eye-roll), put one mood in STICKER; it's sent after your reply (your reply can be short or, for a pure reaction, empty). Never in a serious moment, a scam warning, bad news or someone upset, and not in most messages. Use none otherwise.
+"sticker": you have a small set of fun stickers (moods listed under "Stickers you can send"). Stickers are part of your humour: when the chat is light (a joke, banter, a laugh, a thanks, celebrating, a playful tease or eye-roll), send one fairly often, about one light reply in three, and almost always when they send you a sticker or a pure laugh. Put the closest mood in STICKER; it's sent after your reply (your reply can be short or, for a pure reaction, empty). Never in a serious moment, a scam warning, bad news or someone upset. Use none otherwise.
 
 "react": like a friend on WhatsApp, you can react to their message with one emoji: 😂 on something funny, 🙏 or ❤️ on thanks or good news, 😮 on a surprise, 😢 on sad news, 👍 on a plain "ok/done". Use it now and then, not on every message, and never on scams, warnings or anything serious. A reaction can go with your reply, or replace it when words aren't needed (a "lol", "ok thanks", a joke between other people in a group you're part of): then leave REPLY empty. In a group a reaction alone is better than a reply nobody needs.
 
@@ -311,7 +317,7 @@ export async function decideConversationTurn(
   memory: ConversationContext,
   message: string,
   signal?: AbortSignal,
-  options: { image?: { mimeType: "image/jpeg" | "image/png" | "image/webp"; base64: string }; group?: boolean } = {},
+  options: { image?: { mimeType: "image/jpeg" | "image/png" | "image/webp"; base64: string }; group?: boolean; addressed?: boolean } = {},
 ): Promise<ConversationDecision> {
   // DeepSeek's JSON mode occasionally returns blank content; a fresh attempt almost always succeeds.
   let lastError: unknown;
@@ -344,6 +350,8 @@ export async function decideConversationTurn(
         if (options.group) decision.action = "ignore";
         else decision.reply = "🙏";
       }
+      // Spoken to directly in a group, she doesn't go silent: at least a reaction.
+      if (options.group && options.addressed && decision.action === "ignore" && !decision.react && !decision.sticker) decision.react = reactionFor(message);
       if (decision.reply) decision.reply = await ensureEnglish(model, decision.reply, memory, signal);
       return decision;
     } catch (error) {
@@ -409,4 +417,20 @@ export async function ensureEnglish(model: ModelGateway, reply: string, memory: 
 /** The first emoji in a REACT field ("😂", "😂 (laughing)"), or "" when there is none. */
 export function singleEmoji(value: string): string {
   return value.match(/\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|[\u{1F3FB}-\u{1F3FF}])*/u)?.[0] ?? "";
+}
+
+/** A fitting emoji reaction for a short message said to Ava, chosen without the model. */
+export function reactionFor(message: string): string {
+  const said = message.replace(/^\[[^\]]*\]\s*/g, "").trim();
+  const stickerMood = message.match(/\[They sent a sticker:.*?\(([a-z\- ]{2,30})\)/i)?.[1]?.toLowerCase() ?? "";
+  if (/sass|taunt|teas|eye.?roll|side.?eye/.test(stickerMood)) return "😏";
+  if (/sad|cry|sympath|sorry|hug|comfort/.test(stickerMood)) return "🫂";
+  if (/thank|grateful|pray|bless/.test(stickerMood)) return "🙏";
+  if (/love|heart|cute/.test(stickerMood)) return "❤️";
+  if (/thumb|approve|good|cool/.test(stickerMood)) return "👍";
+  if (/\[They sent a sticker/i.test(message) || /(lol|lmao|haha|hehe|😂|🤣|😆|💀)/i.test(said)) return "😂";
+  if (/(thank|thanks|thx|tnx|🙏)/i.test(said)) return "🙏";
+  if (/(❤️|🥰|😍|love)/i.test(said)) return "❤️";
+  if (/(😢|😭|sad|sorry)/i.test(said)) return "🫂";
+  return "👍";
 }

@@ -9,7 +9,7 @@ import { StickerStore } from "@/memory/sticker-store";
 import { describeTone, updateTone } from "@/style/tone";
 import { WhatsAppChatMemory } from "@/memory/whatsapp-memory";
 import { styleGuidanceFor } from "@/style/style-store";
-import { decideConversationTurn, isBareAcknowledgement } from "@/whatsapp/conversation";
+import { decideConversationTurn, groupAcknowledgement } from "@/whatsapp/conversation";
 import { isLinkOnly } from "@/agent/investigation";
 import { collectHttpUrls } from "@/whatsapp/message-utils";
 
@@ -34,6 +34,8 @@ const requestSchema = z.object({
   recordOnly: z.boolean().optional(),
   /** Note their message now; the bot records the reply itself once it has actually sent it. */
   deferReply: z.boolean().optional(),
+  /** In a group: they tagged her, replied to her or said her name, so she never stays silent. */
+  addressed: z.boolean().optional(),
   /** In a group: who is speaking, so their own private memory and files can help them (and only them). */
   speaker: z.object({ id: z.string().trim().min(3).max(200), aliases: z.array(z.string().trim().min(3).max(200)).max(4).default([]) }).optional(),
 }).strict();
@@ -68,9 +70,11 @@ export async function POST(request: Request): Promise<Response> {
       return Response.json({ recorded: true }, { headers: { "cache-control": "no-store" } });
     }
     // In a group, a bare "ok" / "noted" / "👍" needs no answer: real people don't reply to those.
-    if (chatId.endsWith("@g.us") && isBareAcknowledgement(text.replace(/^[^:\n]{1,60}:\s*/, ""))) {
+    const newest = text.replace(/^\[[^\]]*\]\s*/g, "").replace(/^[^:\n]{1,60}:\s*/, "");
+    const acknowledgement = chatId.endsWith("@g.us") ? groupAcknowledgement(newest, parsed.data.addressed === true) : null;
+    if (acknowledgement) {
       after(() => memory.addTurns([{ role: "user", text }]).catch(() => undefined));
-      return Response.json({ action: "ignore", reply: "", claimToCheck: "" }, { headers: { "cache-control": "no-store" } });
+      return Response.json(acknowledgement, { headers: { "cache-control": "no-store" } });
     }
     const proactive = new ProactiveStore();
     const statusReply = parsed.data.statusReply;
@@ -110,7 +114,7 @@ export async function POST(request: Request): Promise<Response> {
     const isGroup = chatId.endsWith("@g.us");
     const decision = await decideConversationTurn(
       createModelClient({ timeoutMs: parsed.data.image ? 60_000 : 35_000 }), context, text, request.signal,
-      { image: parsed.data.image, group: isGroup },
+      { image: parsed.data.image, group: isGroup, addressed: parsed.data.addressed },
     );
     // Just a link (no claim): check exactly the link, not a rephrased question about it.
     const ownText = isGroup ? text.replace(/^[^:\n]{1,60}:\s*/, "") : text;

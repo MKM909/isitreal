@@ -36,6 +36,7 @@ const KNOWLEDGE: Record<ProductQuestionIntent, Record<string, string>> = {
     "personal-scope": "A user's case history stays in their private scope.",
     "family-summary": "Family alerts share a summary, findings, sources, and advice, not the original message or screenshot by default.",
     "group-isolation": "Group memory stays in its group.",
+    "group-setup": "A WhatsApp group admin can turn on link checks by sending !isitreal on in the group. A group admin can send !isitreal off to stop them.",
     "community-opt-in": "Community contribution is a separate opt-in and uses minimized, source-backed signals.",
   },
 };
@@ -51,7 +52,7 @@ export function classifyCacheableProductQuestion(value: string): CacheableQuesti
   const text = value.trim().replace(/\s+/g, " ");
   if (text.length > 360 || text.split(/\s+/).length > 55) return null;
   if (/(https?:\/\/|www\.|\b[\w.-]+\.(?:com|org|net|ng|gov)\b|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|\+?\d[\d ()-]{7,})/i.test(text)) return null;
-  if (/\b(i|me|my|mine|we|us|our|this message|this link|this offer|this case|someone sent|my friend|my mum|my mom|my dad|my account|bvn|nin|otp|password|bank account|transfer|paid|clicked|submitted|latest|today|yesterday|tomorrow|currently|right now|at the moment|still true|new grant|open recruitment|deadline)\b/i.test(text)) return null;
+  if (/\b(this message|this link|this offer|this case|someone sent|my friend|my mum|my mom|my dad|my account|bvn|nin|otp|password|bank account|transfer|paid|clicked|submitted|latest|today|yesterday|tomorrow|currently|right now|at the moment|still true|new grant|open recruitment|deadline)\b/i.test(text)) return null;
   if (isGreeting(text)) return createQuestion("greeting", text);
   if (text.length < 8) return null;
   if (!/\b(what|which|how|why|does|do|can|is|are|will|would|should|where|who)\b/i.test(text)) return null;
@@ -118,6 +119,7 @@ function getRequiredFactIds(intent: ProductQuestionIntent, text: string): string
     if (/\b(personal|private|privacy|store|stored|remember)/i.test(text)) add("personal-scope");
     if (/\bfamily\b/i.test(text)) add("family-summary");
     if (/\bgroup\b/i.test(text)) add("group-isolation");
+    if (/\b(add|join|invite|put).{0,40}\b(group|whatsapp)\b|\b(group|whatsapp).{0,40}\b(add|join|invite)\b/i.test(text)) add("group-setup");
     if (/\bcommunity\b/i.test(text)) add("community-opt-in");
     if (required.size === 0) add("personal-scope", "family-summary", "group-isolation", "community-opt-in");
   }
