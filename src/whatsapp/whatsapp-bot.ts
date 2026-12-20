@@ -20,6 +20,7 @@ import { FORGET_COMMAND } from "./conversation";
 import { REFERS_TO_PICTURE } from "@/agent/image-look";
 import { candidateChatIds, findBroadcast } from "./broadcast";
 import { RateLimiter } from "@/lib/rate-limit";
+import { stickerPreview } from "@/agent/sticker-frames";
 import { createSessionStoreClient, SessionKeyValueStore, SessionLease, useSupabaseAuthState } from "./supabase-auth-state";
 import { randomUUID } from "node:crypto";
 import { selectWhatsAppWebVersion } from "./wa-version";
@@ -540,13 +541,16 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
 
   /** Reviews a sticker someone sent (once per sticker); returns what it shows, or null. */
   const learnedStickers = new Map<string, string | null>();
+  const lastStickerImage = new Map<string, string>();
   const learnSticker = async (socket: WASocket, message: WAMessage): Promise<string | null> => {
     const info = findStickerMessage(message.message);
     if (!info) return null;
     const cacheKey = info.fileSha256 ?? message.key.id ?? "";
-    if (cacheKey && learnedStickers.has(cacheKey)) return learnedStickers.get(cacheKey) ?? null;
     const bytes = await downloadMediaMessage(message, "buffer", {}, { logger: pino({ level: "silent" }), reuploadRequest: socket.updateMediaMessage }).catch(() => null);
-    if (!bytes || bytes.byteLength > 1_000_000) return null;
+    if (!bytes || bytes.byteLength > 1_000_000) return cacheKey ? learnedStickers.get(cacheKey) ?? null : null;
+    // Kept briefly so the chat model can see the sticker itself, not just its description.
+    if (message.key.id) { lastStickerImage.set(message.key.id, bytes.toString("base64")); if (lastStickerImage.size > 50) lastStickerImage.delete(lastStickerImage.keys().next().value as string); }
+    if (cacheKey && learnedStickers.has(cacheKey)) return learnedStickers.get(cacheKey) ?? null;
     const review = await callServiceApi<{ approved: boolean; mood: string; description: string }>(apiUrl, apiToken, "/api/whatsapp/stickers/learn", { dataBase64: bytes.toString("base64") }, 60_000).catch(() => null);
     const note = review ? `${review.description || "a sticker"}${review.mood ? ` (${review.mood})` : ""}${review.approved ? "" : ", not one you'd use yourself"}` : null;
     if (cacheKey) { learnedStickers.set(cacheKey, note); if (learnedStickers.size > 2_000) learnedStickers.delete(learnedStickers.keys().next().value as string); }
@@ -590,7 +594,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   ): Promise<void> => {
     const parsed = group ? { text: group.text, isImage: false } : parseWhatsAppMessageContent(message.message);
     const ownAudio = group ? null : findAudioMessage(message.message);
-    console.info(group ? "The bot was mentioned in a group." : `Received a direct WhatsApp message (${parsed.isImage ? "image" : ownAudio?.voiceNote ? "voice note" : ownAudio ? "audio file" : parsed.text ? "text" : "unsupported content"}).`);
+    console.info(group ? "The bot was mentioned in a group." : `Received a direct WhatsApp message (${parsed.isImage ? "image" : ownAudio?.voiceNote ? "voice note" : ownAudio ? "audio file" : parsed.text ? "text" : findStickerMessage(message.message) ? "sticker" : findContacts(message.message).length ? "contact" : "other content"}).`);
     // In a group every reply quotes the person's message.
     // Tagging is by WhatsApp id, so it works for unsaved numbers and any display name.
     // Every id this person is known by, so their group and DM memories connect.
@@ -627,6 +631,9 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     let text = (parsed.text ?? (stickerNote ? `[They sent a sticker: ${stickerNote}]` : "")).slice(0, 4_000);
     let checkStarted = false;
     let turnImage: { base64: string; mimeType: "image/jpeg" | "image/png" | "image/webp" } | undefined;
+    // A sticker: Ava sees it (first and last frame for animated ones), so she can react in context.
+    const stickerBytes = stickerNote && message.key.id ? lastStickerImage.get(message.key.id) : undefined;
+    if (stickerBytes) turnImage = await stickerPreview(new Uint8Array(Buffer.from(stickerBytes, "base64"))).catch(() => undefined);
     const finishExchange = (startedAt: number) => {
       const finalAnswer = answered.filter((line) => !CHECK_ACKS.has(line)).join(" ");
       if (group && finalAnswer) noteForPerson(socket, jid, message, `They asked: "${text.slice(0, 1_500)}". You replied: "${finalAnswer.slice(0, 1_500)}"`);
@@ -901,6 +908,13 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           } else {
             console.warn("Conversation memory unavailable; using the fixed reply paths.");
             // Without the model we can't tell chat from a claim, so only check what clearly looks checkable.
+            if (stickerNote && !parsed.text) {
+              // A sticker is a reaction, never something to fact-check.
+              const mood = stickerNote.match(/\(([a-z\- ]{2,30})\)/i)?.[1];
+              if (mood) await sendSticker(socket, jid, mood).catch(() => undefined);
+              else await say("😄");
+              return;
+            }
             if (!looksCheckable(text)) {
               await say("Sorry, I didn't quite catch that. Could you say it again? If it's a message or link you want me to check, just send it over.");
               return;
