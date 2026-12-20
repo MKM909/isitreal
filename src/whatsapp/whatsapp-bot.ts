@@ -21,6 +21,7 @@ import { REFERS_TO_PICTURE } from "@/agent/image-look";
 import { candidateChatIds, findBroadcast } from "./broadcast";
 import { RateLimiter } from "@/lib/rate-limit";
 import { stickerPreview } from "@/agent/sticker-frames";
+import { postStatusByLid } from "@/whatsapp/status-relay";
 import { createSessionStoreClient, SessionKeyValueStore, SessionLease, useSupabaseAuthState } from "./supabase-auth-state";
 import { randomUUID } from "node:crypto";
 import { selectWhatsAppWebVersion } from "./wa-version";
@@ -1038,51 +1039,27 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     }
   };
   const postToStatus = async (socket: WASocket, post: { id: string; kind: string; caption: string; imageBase64: string }, audience: string[]): Promise<void> => {
-    // Status is shown to the listed people (those who have messaged the bot) and the bot's own devices.
-    const own = socket.user?.id ? jidNormalizedUser(socket.user.id) : "";
-    // Only people really on WhatsApp, as WhatsApp itself names them (a bad id fails the whole post).
-    const phones = [...new Set(audience.filter((jid) => /^\d{7,15}@s\.whatsapp\.net$/.test(jid)))].slice(0, 500);
-    const checked: string[] = [];
-    for (let index = 0; index < phones.length; index += 50) {
-      const found = await socket.onWhatsApp(...phones.slice(index, index + 50)).catch(() => undefined);
-      for (const entry of found ?? []) if (entry.exists && entry.jid) checked.push(jidNormalizedUser(entry.jid));
-    }
-    // A Status is encrypted for every device of every viewer, and one device WhatsApp won't hand out
-    // keys for fails the whole post. Set each viewer up on their own first and leave out any that fail.
-    const ready: string[] = [];
-    let skipped = 0;
-    for (const viewer of [...new Set([...checked, own].filter(Boolean))]) {
-      try {
-        const devices = await socket.getUSyncDevices([viewer], true, false);
-        const deviceJids = devices.map((device) => jidEncode(device.user, "s.whatsapp.net", device.device));
-        if (deviceJids.length) await socket.assertSessions(deviceJids, false);
-        ready.push(viewer);
-      } catch {
-        skipped += 1;
-      }
-    }
-    const viewers = ready;
-    if (skipped) console.info(`Status: left out ${skipped} viewer(s) WhatsApp wouldn't set up.`);
-    if (viewers.filter((jid) => jid !== own).length < 1) { console.info("Status post skipped: no viewers could be reached."); return; }
+    // Status goes to the people who have messaged Ava (and her own devices), addressed by LID.
+    const viewers = [...new Set(audience.filter((jid) => /^\d{7,16}@(s\.whatsapp\.net|lid)$/.test(jid)))].slice(0, 500);
+    if (viewers.length === 0) { console.info("Status post skipped: no viewers yet."); return; }
     let messageId: string | null = null;
-    let ok = false;
     const attempt = async (content: AnyMessageContent, label: string): Promise<boolean> => {
       try {
-        const sent = await socket.sendMessage("status@broadcast", content, { statusJidList: viewers, broadcast: true });
-        rememberSent(sent);
-        messageId = sent?.key.id ?? null;
-        console.info(`Posted a ${post.kind === "alert" ? "scam alert" : "safety tip"} (${label}) to WhatsApp Status for ${viewers.length - (own ? 1 : 0)} people.`);
+        const sent = await postStatusByLid(socket, content, viewers);
+        messageId = sent.id;
+        console.info(`Posted a ${post.kind === "alert" ? "scam alert" : "safety tip"} (${label}) to WhatsApp Status for ${sent.viewers} people (${sent.devices} devices).`);
         return true;
       } catch (error) {
         console.warn(`WhatsApp Status post (${label}) failed: ${describeWaError(error)}`);
         return false;
       }
     };
-    ok = await attempt({ image: Buffer.from(post.imageBase64, "base64"), caption: post.caption }, "photo")
-      // If the photo is refused, a text Status still gets the tip out (and shows where the problem is).
+    const ok = await attempt({ image: Buffer.from(post.imageBase64, "base64"), caption: post.caption }, "photo")
+      // If the photo is refused, a text Status still gets the tip out.
       || await attempt({ text: post.caption.slice(0, 650), backgroundColor: "#0B3D2E", font: 1 } as AnyMessageContent, "text");
     await callServiceApi(apiUrl, apiToken, "/api/whatsapp/status/posted", { id: post.id, messageId, ok }).catch(() => undefined);
   };
+
   const lease = sessionStore ? new SessionLease(sessionStore, `${process.env.RENDER_INSTANCE_ID || "local"}-${randomUUID()}`) : undefined;
   if (lease) {
     const acquired = await lease.acquire(() => stopping, (line) => console.log(line));
