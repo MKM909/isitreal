@@ -36,6 +36,18 @@ const WELCOME_CAPABILITIES = [
   "Or we can just gist 😄",
 ].join("\n");
 
+/** A WhatsApp error, for logs: its code, the server's error node and the Baileys step, never ids or text. */
+function describeWaError(error: unknown): string {
+  if (!(error instanceof Error)) return "unknown";
+  const boom = error as Error & { output?: { statusCode?: number }; data?: unknown };
+  const data = boom.data as { tag?: string; attrs?: Record<string, string>; content?: Array<{ tag?: string; attrs?: Record<string, string> }> } | undefined;
+  const node = data && typeof data === "object" && "tag" in data
+    ? ` node=${data.tag}${data.attrs?.type ? `/${data.attrs.type}` : ""} ${JSON.stringify((Array.isArray(data.content) ? data.content : []).filter((child) => child?.tag === "error").map((child) => child.attrs)).slice(0, 160)}`
+    : "";
+  const step = (error.stack ?? "").split("\n").slice(1).map((line) => line.trim().match(/at (?:async )?([\w.<>]+)/)?.[1]).filter((name) => name && !/^(Object|Promise|process|new|async)/.test(name!)).slice(0, 5).join(" < ");
+  return `${error.message.slice(0, 120)} (status ${boom.output?.statusCode ?? "?"})${node} via ${step || "?"}`;
+}
+
 /** "adimola, friend, uni" -> ["adimola", "friend", "uni"] */
 function splitTags(raw: string): string[] {
   return [...new Set(raw.split(/[,;#]+/).map((tag) => tag.trim().toLowerCase().slice(0, 40)).filter(Boolean))].slice(0, 10);
@@ -1014,19 +1026,32 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   const postToStatus = async (socket: WASocket, post: { id: string; kind: string; caption: string; imageBase64: string }, audience: string[]): Promise<void> => {
     // Status is shown to the listed people (those who have messaged the bot) and the bot's own devices.
     const own = socket.user?.id ? jidNormalizedUser(socket.user.id) : "";
-    const viewers = [...new Set([...audience.filter((jid) => jid.endsWith("@s.whatsapp.net")), own].filter(Boolean))];
-    if (viewers.length < 2) return; // no one but the bot itself to show it to
+    // Only people really on WhatsApp, as WhatsApp itself names them (a bad id fails the whole post).
+    const phones = [...new Set(audience.filter((jid) => /^\d{7,15}@s\.whatsapp\.net$/.test(jid)))].slice(0, 500);
+    const checked: string[] = [];
+    for (let index = 0; index < phones.length; index += 50) {
+      const found = await socket.onWhatsApp(...phones.slice(index, index + 50)).catch(() => undefined);
+      for (const entry of found ?? []) if (entry.exists && entry.jid) checked.push(jidNormalizedUser(entry.jid));
+    }
+    const viewers = [...new Set([...checked, own].filter(Boolean))];
+    if (viewers.length < 2) { console.info("Status post skipped: no viewers on WhatsApp yet."); return; }
     let messageId: string | null = null;
     let ok = false;
-    try {
-      const sent = await socket.sendMessage("status@broadcast", { image: Buffer.from(post.imageBase64, "base64"), caption: post.caption }, { statusJidList: viewers, broadcast: true });
-      rememberSent(sent);
-      messageId = sent?.key.id ?? null;
-      ok = true;
-      console.info(`Posted a ${post.kind === "alert" ? "scam alert" : "safety tip"} to WhatsApp Status for ${viewers.length - (own ? 1 : 0)} people.`);
-    } catch (error) {
-      console.warn(`WhatsApp Status post failed: ${error instanceof Error ? error.message.slice(0, 160) : "unknown"}`);
-    }
+    const attempt = async (content: AnyMessageContent, label: string): Promise<boolean> => {
+      try {
+        const sent = await socket.sendMessage("status@broadcast", content, { statusJidList: viewers, broadcast: true });
+        rememberSent(sent);
+        messageId = sent?.key.id ?? null;
+        console.info(`Posted a ${post.kind === "alert" ? "scam alert" : "safety tip"} (${label}) to WhatsApp Status for ${viewers.length - (own ? 1 : 0)} people.`);
+        return true;
+      } catch (error) {
+        console.warn(`WhatsApp Status post (${label}) failed: ${describeWaError(error)}`);
+        return false;
+      }
+    };
+    ok = await attempt({ image: Buffer.from(post.imageBase64, "base64"), caption: post.caption }, "photo")
+      // If the photo is refused, a text Status still gets the tip out (and shows where the problem is).
+      || await attempt({ text: post.caption.slice(0, 650), backgroundColor: "#0B3D2E", font: 1 } as AnyMessageContent, "text");
     await callServiceApi(apiUrl, apiToken, "/api/whatsapp/status/posted", { id: post.id, messageId, ok }).catch(() => undefined);
   };
   const lease = sessionStore ? new SessionLease(sessionStore, `${process.env.RENDER_INSTANCE_ID || "local"}-${randomUUID()}`) : undefined;

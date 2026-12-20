@@ -170,6 +170,14 @@ export class ProactiveStore {
     return (data ?? []).map(toPost);
   }
 
+  /** Every post attempt (posted, draft or failed) since a time, newest first: for pacing retries. */
+  async attemptsSince(since: Date): Promise<Array<{ kind: string; status: string; createdAt: string }>> {
+    const { data, error } = await this.db.from("whatsapp_status_posts").select("kind,status,created_at")
+      .gte("created_at", since.toISOString()).order("created_at", { ascending: false }).limit(50);
+    if (error) throw storeError(error, "Status posts are not available. Apply the whatsapp_proactive migration.");
+    return (data ?? []).map((row) => ({ kind: String(row.kind), status: String(row.status), createdAt: String(row.created_at) }));
+  }
+
   async createPost(post: { kind: "alert" | "tip"; topic: string; caption: string; details: Record<string, unknown> }): Promise<string> {
     const { data, error } = await this.db.from("whatsapp_status_posts").insert({ ...post, status: "draft" }).select("id").single();
     if (error || !data) throw storeError(error, "The Status post could not be saved.");
