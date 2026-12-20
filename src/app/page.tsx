@@ -7,6 +7,62 @@ import { AvaFeatures } from "../components/AvaFeatures";
 import { PlatformDock } from "../components/PlatformDock";
 import { Testimonials } from "../components/Testimonials";
 import { Faq } from "../components/Faq";
+import { FAQS, faqPlainText } from "../lib/faq";
+import { seoDescription } from "../lib/site-config";
+
+const homepageJsonLd = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": `${siteConfig.url}/#website`,
+      url: siteConfig.url,
+      name: siteConfig.name,
+      description: seoDescription,
+      inLanguage: "en-NG",
+      publisher: { "@id": `${siteConfig.author.url}/#person` },
+    },
+    {
+      "@type": "WebApplication",
+      "@id": `${siteConfig.url}/#app`,
+      name: siteConfig.name,
+      alternateName: ["Ava", "Ask Ava", "Is It Real"],
+      url: siteConfig.url,
+      description: seoDescription,
+      image: `${siteConfig.url}/og-image.png`,
+      applicationCategory: "UtilitiesApplication",
+      operatingSystem: "WhatsApp, Web",
+      browserRequirements: "Requires WhatsApp or a modern web browser",
+      areaServed: { "@type": "Country", name: "Nigeria" },
+      featureList: [
+        "Fact-checks forwarded WhatsApp messages and claims",
+        "Spots phishing and look-alike links",
+        "Checks official sites and news outlets from your country",
+        "Shows sources and a confidence level for every verdict",
+        "Watches family WhatsApp groups for harmful links",
+        "Available 24/7",
+      ],
+      offers: { "@type": "Offer", price: "0", priceCurrency: "NGN" },
+      creator: { "@id": `${siteConfig.author.url}/#person` },
+      potentialAction: { "@type": "CommunicateAction", target: siteConfig.whatsappUrl, name: "Message Ava on WhatsApp" },
+    },
+    {
+      "@type": "Person",
+      "@id": `${siteConfig.author.url}/#person`,
+      name: siteConfig.author.name,
+      url: siteConfig.author.url,
+    },
+    {
+      "@type": "FAQPage",
+      "@id": `${siteConfig.url}/#faq`,
+      mainEntity: FAQS.map((item) => ({
+        "@type": "Question",
+        name: item.q,
+        acceptedAnswer: { "@type": "Answer", text: faqPlainText(item.a) },
+      })),
+    },
+  ],
+};
 
 function ConversationAvatar({ kind, className = "" }: { kind: "person" | "ava"; className?: string }) {
   const isAva = kind === "ava";
@@ -27,6 +83,10 @@ function ConversationAvatar({ kind, className = "" }: { kind: "person" | "ava"; 
 export default function HomePage() {
   return (
     <div className="landing-page-grain flex flex-col flex-1 overflow-x-clip">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(homepageJsonLd).replace(/</g, "\\u003c") }}
+      />
       {/* ── Hero Section ── */}
       <section className="hero-grain relative isolate flex flex-col items-center bg-[#f7f7f7] pt-16 pb-0 sm:pt-14">
         {/* Headline block */}
@@ -297,6 +357,18 @@ export default function HomePage() {
               Is It Real? helps you assess messages, images, links, and claims. Verify important details with official sources.
             </p>
             <p className="mt-3">© 2026 Is It Real? All rights reserved.</p>
+            <p className="mt-2 flex items-center justify-center gap-3">
+              <span>
+                Built by{" "}
+                <a href={siteConfig.author.url} className="underline-offset-2 hover:text-neutral-700 hover:underline">
+                  {siteConfig.author.name}
+                </a>
+              </span>
+              <span aria-hidden>·</span>
+              <a href="/llms.txt" title="Machine-readable product index for AI agents" className="underline-offset-2 hover:text-neutral-700 hover:underline">
+                llms.txt
+              </a>
+            </p>
           </div>
         </div>
       </footer>

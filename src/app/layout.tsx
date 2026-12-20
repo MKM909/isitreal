@@ -3,7 +3,7 @@ import { Geist, Geist_Mono, Instrument_Serif, Inter, Lora, Poppins } from "next/
 import "./globals.css";
 import { SiteNavGate } from "@/components/SiteNavGate";
 import { Navigation } from "../components/Navigation";
-import { siteConfig } from "../lib/site-config";
+import { ogImage, seoDescription, siteConfig } from "../lib/site-config";
 import Script from "next/script";
 
 const geistSans = Geist({
@@ -39,36 +39,82 @@ const poppins = Poppins({
   weight: ["400", "500", "600", "700", "800", "900"],
 });
 
+const title = "Is It Real? | AI Fact-Checker & Scam Detector on WhatsApp";
+const shortDescription =
+  "Forward Ava a suspicious message, link or claim on WhatsApp. She checks real sources and tells you if it's real, fake or a scam, and what to do next.";
+
 export const metadata: Metadata = {
-  title: `${siteConfig.name} — ${siteConfig.tagline}`,
-  description: siteConfig.description,
+  metadataBase: new URL(siteConfig.url),
+  title: {
+    default: title,
+    template: `%s | ${siteConfig.name}`,
+  },
+  description: seoDescription,
+  applicationName: siteConfig.name,
+  authors: [{ name: siteConfig.author.name, url: siteConfig.author.url }],
+  creator: siteConfig.author.name,
+  publisher: siteConfig.author.name,
+  category: "technology",
   keywords: [
-    "is it real",
-    "scam checker",
-    "fact check nigeria",
+    "Is It Real",
+    "Ask Ava",
+    "AI fact checker",
+    "WhatsApp fact checker",
+    "scam checker Nigeria",
     "fake news checker",
-    "verify whatsapp message",
-    "check suspicious link",
-    "misinformation nigeria",
+    "fact check Nigeria",
+    "verify WhatsApp message",
+    "is this link safe",
     "phishing link checker",
+    "fake job offer check",
     "fake giveaway check",
-    "ask ava",
+    "misinformation Nigeria",
+    "OTP scam",
+    "BVN scam",
   ],
-  authors: [{ name: siteConfig.name }],
-  icons: {
-    icon: "/paidup_icon.svg",
-    apple: "/paidup_icon.svg",
+  alternates: {
+    canonical: "/",
+    types: {
+      "text/plain": [
+        { url: "/llms.txt", title: "Machine-Readable Product Index (llms.txt)" },
+        { url: "/llms-full.txt", title: "Complete Product Dossier (llms-full.txt)" },
+      ],
+    },
   },
   openGraph: {
-    title: `${siteConfig.name} — ${siteConfig.tagline}`,
-    description: siteConfig.description,
     type: "website",
+    url: "/",
+    siteName: siteConfig.name,
+    title,
+    description: shortDescription,
     locale: "en_NG",
+    images: [ogImage],
   },
+  twitter: {
+    card: "summary_large_image",
+    title,
+    description: shortDescription,
+    creator: siteConfig.author.x,
+    images: [ogImage.url],
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-video-preview": -1,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+    },
+  },
+  formatDetection: { telephone: false },
 };
 
 export const viewport: Viewport = {
-  themeColor: "#ffffff",
+  themeColor: "#f7f7f7",
+  width: "device-width",
+  initialScale: 1,
 };
 
 export default function RootLayout({
@@ -81,8 +127,6 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${geistSans.variable} ${geistMono.variable} ${instrumentSerif.variable} ${lora.variable} ${inter.variable} ${poppins.variable} h-full antialiased`}>
       <head>
-        <link rel="manifest" href="/manifest.json" />
-        <meta name="theme-color" content="#ffffff" />
         {umamiWebsiteId && (
           <Script
             src="https://cloud.umami.is/script.js"
@@ -90,17 +134,6 @@ export default function RootLayout({
             strategy="lazyOnload"
           />
         )}
-        <Script id="sw-register" strategy="afterInteractive">
-          {`
-            if ('serviceWorker' in navigator && window.location.protocol === 'https:') {
-              window.addEventListener('load', () => {
-                navigator.serviceWorker.register('/sw.js').catch((err) => {
-                  console.debug('ServiceWorker registration failed: ', err);
-                });
-              });
-            }
-          `}
-        </Script>
       </head>
       <body className="min-h-full flex flex-col bg-white text-slate-900">
         <SiteNavGate>

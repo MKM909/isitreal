@@ -1,44 +1,25 @@
 "use client";
 
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState } from "react";
+import { FAQS } from "@/lib/faq";
 
 const serif = { fontFamily: "var(--font-lora), Georgia, serif" };
 const sans = { fontFamily: "var(--font-inter), sans-serif" };
 
-const FAQS: { q: string; a: ReactNode }[] = [
-  {
-    q: "What is Is It Real?",
-    a: "A fact-checking assistant called Ava that lives on WhatsApp. Forward her a message, link or claim and she tells you what she checked, where she looked, how sure she is, and what to do next.",
-  },
-  {
-    q: "How do I use it?",
-    a: "Message Ava on WhatsApp and forward or paste the thing you're unsure about. No app to install and no sign-up needed to chat.",
-  },
-  {
-    q: "Can Ava check screenshots?",
-    a: "Yes, through the web portal for now. On WhatsApp, send the text or the link itself. Screenshot checks on WhatsApp are coming.",
-  },
-  {
-    q: "Can I add Ava to my family group?",
-    a: (
-      <>
-        Yes. Add Ava to the group, then a group admin sends <code className="rounded bg-neutral-100 px-1 py-0.5 text-[13.5px]">!isitreal on</code>. She stays quiet and only speaks up when someone shares a suspicious or harmful link. Send <code className="rounded bg-neutral-100 px-1 py-0.5 text-[13.5px]">!isitreal off</code> to stop.
-      </>
-    ),
-  },
-  {
-    q: "Is Ava always right?",
-    a: "No checker is. Ava shows you her sources and how confident she is. For anything involving money, health or voting, confirm with the official source she points you to.",
-  },
-  {
-    q: "What happens to what I send?",
-    a: "Your checks are private to you, and you can delete them from the portal at any time. Never send Ava your PIN, OTP, BVN or passwords. She will never ask for them.",
-  },
-  {
-    q: "What languages does Ava speak?",
-    a: "English today. Nigerian Pidgin is being tested and comes next.",
-  },
-];
+/** Renders `code` spans in an answer. The plain text also feeds the FAQPage schema. */
+function Answer({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(`[^`]+`)/).map((part, i) =>
+        part.startsWith("`") ? (
+          <code key={i} className="rounded bg-neutral-100 px-1 py-0.5 text-[13.5px]">{part.slice(1, -1)}</code>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
 
 function Chevron({ open }: { open: boolean }) {
   return (
@@ -89,7 +70,7 @@ export function Faq() {
               >
                 <div className="overflow-hidden">
                   <p className="pb-6 pl-6 pr-16 text-[15px] leading-[1.55] text-[#6c6b6b]" style={sans}>
-                    {item.a}
+                    <Answer text={item.a} />
                   </p>
                 </div>
               </div>

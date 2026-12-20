@@ -1,0 +1,17 @@
+# Is It Real?
+
+> Is It Real? is a free AI fact-checker that lives on WhatsApp. People forward Ava, its assistant, a suspicious message, link, screenshot or claim; Ava checks it against official sites and trusted news outlets, shows where she looked and how confident she is, and says what to do next. Built for Nigeria, where WhatsApp scams, fake government grants, phishing links and health misinformation spread fast.
+
+Website: https://isitreal.micahokoh.cv
+Built by Micah Okoh (https://micahokoh.cv).
+
+## Docs
+- [Full product dossier (llms-full.txt)](https://isitreal.micahokoh.cv/llms-full.txt): How Ava works, what she checks, privacy, limits and FAQ.
+
+## Product
+- [Home](https://isitreal.micahokoh.cv): What Is It Real? does, a sample conversation with Ava, features and FAQ.
+- [Message Ava on WhatsApp](https://wa.me/2349135118669): Start a check by forwarding or pasting the suspicious message. No app or sign-up needed.
+- [Web portal](https://isitreal.micahokoh.cv/portal): Signed-in area for screenshot checks, case history, family alerts and trusted contacts.
+
+## Optional
+- [Builder's portfolio](https://micahokoh.cv): Other projects by Micah Okoh.
