@@ -3,7 +3,7 @@ import "server-only";
 import type { InvestigationResponse } from "@/agent/contracts";
 import { CloudinaryFileStore, type CloudinaryResourceType } from "@/lib/cloudinary-files";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { filterOptedInRiskPatterns, outOfQuietHours, type FollowUpRequest, type SavedFileSummary } from "@/whatsapp/proactive";
+import { decodeReminder, DIGEST_TOPIC, encodeReminder, filterOptedInRiskPatterns, outOfQuietHours, type FollowUpRequest, type ReminderRequest, type SavedFileSummary } from "@/whatsapp/proactive";
 
 type AdminClient = ReturnType<typeof createSupabaseAdminClient>;
 
@@ -13,6 +13,7 @@ export interface StatusPost { id: string; kind: "alert" | "tip"; topic: string; 
 
 const MAX_PENDING_PER_CHAT = 3;
 const MIN_HOURS_BETWEEN_CHECK_INS = 20;
+const MAX_REMINDERS_PER_CHAT = 20;
 
 /** Database side of the bot's proactive features. Service role only. */
 export class ProactiveStore {
@@ -31,32 +32,96 @@ export class ProactiveStore {
     return true;
   }
 
+  /** A reminder they asked for, at the exact time (Lagos), repeating if they said so. */
+  async scheduleReminder(ownerId: string, jid: string, reminder: ReminderRequest): Promise<boolean> {
+    const { count } = await this.db.from("whatsapp_followups").select("id", { count: "exact", head: true }).eq("jid", jid).eq("status", "pending").like("topic", "REMINDER|%");
+    if ((count ?? 0) >= MAX_REMINDERS_PER_CHAT) return false;
+    const { error } = await this.db.from("whatsapp_followups").insert({
+      owner_user_id: ownerId, jid, is_group: jid.endsWith("@g.us"), topic: encodeReminder(reminder.repeat, reminder.text), due_at: reminder.at.toISOString(),
+    });
+    if (error) throw storeError(error, "The reminder could not be saved.");
+    return true;
+  }
+
+  /** Cancels their pending reminders that match the words ("DSTV"), or all of them for "all"/"". */
+  async cancelReminders(jid: string, query: string): Promise<number> {
+    const { data } = await this.db.from("whatsapp_followups").select("id,topic").eq("jid", jid).eq("status", "pending").like("topic", "REMINDER|%");
+    const words = query.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= 3 && !["all", "the", "reminder", "reminders", "remind"].includes(word));
+    const ids = (data ?? []).filter((row) => !words.length || words.some((word) => String(row.topic).toLowerCase().includes(word))).map((row) => String(row.id));
+    if (ids.length) await this.db.from("whatsapp_followups").update({ status: "cancelled" }).in("id", ids);
+    return ids.length;
+  }
+
+  /** Their pending reminders due before a time, soonest first. */
+  async upcomingReminders(jid: string, before: Date): Promise<Array<{ text: string; at: Date }>> {
+    const { data } = await this.db.from("whatsapp_followups").select("topic,due_at").eq("jid", jid).eq("status", "pending")
+      .like("topic", "REMINDER|%").lte("due_at", before.toISOString()).order("due_at").limit(20);
+    return (data ?? []).map((row) => ({ text: decodeReminder(String(row.topic))?.text ?? "", at: new Date(String(row.due_at)) })).filter((entry) => entry.text);
+  }
+
+  /** Chats with a reminder due before a time (for the weekly digest). */
+  async chatsWithReminders(before: Date): Promise<Array<{ ownerId: string; jid: string }>> {
+    const { data } = await this.db.from("whatsapp_followups").select("owner_user_id,jid").eq("status", "pending")
+      .like("topic", "REMINDER|%").lte("due_at", before.toISOString()).limit(2_000);
+    const seen = new Map<string, string>();
+    for (const row of data ?? []) seen.set(String(row.jid), String(row.owner_user_id));
+    return [...seen].map(([jid, ownerId]) => ({ jid, ownerId }));
+  }
+
+  async planDigest(ownerId: string, jid: string, now = new Date()): Promise<boolean> {
+    const { count } = await this.db.from("whatsapp_followups").select("id", { count: "exact", head: true })
+      .eq("jid", jid).eq("topic", DIGEST_TOPIC).gte("created_at", new Date(now.getTime() - 6 * 86_400_000).toISOString());
+    if ((count ?? 0) > 0) return false;
+    const { error } = await this.db.from("whatsapp_followups").insert({ owner_user_id: ownerId, jid, is_group: jid.endsWith("@g.us"), topic: DIGEST_TOPIC, due_at: now.toISOString() });
+    return !error;
+  }
+
+  async followUpById(id: string): Promise<{ ownerId: string; jid: string; topic: string; dueAt: string } | null> {
+    const { data } = await this.db.from("whatsapp_followups").select("owner_user_id,jid,topic,due_at").eq("id", id).maybeSingle();
+    return data ? { ownerId: String(data.owner_user_id), jid: String(data.jid), topic: String(data.topic), dueAt: String(data.due_at) } : null;
+  }
+
   async cancelFollowUps(jid: string): Promise<void> {
-    const { error } = await this.db.from("whatsapp_followups").update({ status: "cancelled" }).eq("jid", jid).eq("status", "pending");
+    // Check-ins only: reminders they asked for stay until they cancel them.
+    const { error } = await this.db.from("whatsapp_followups").update({ status: "cancelled" }).eq("jid", jid).eq("status", "pending").not("topic", "like", "REMINDER|%");
     if (error) throw storeError(error, "The chat's pending follow-ups could not be cancelled.");
   }
 
   async pendingTopics(jid: string): Promise<string[]> {
-    const { data } = await this.db.from("whatsapp_followups").select("topic,due_at").eq("jid", jid).eq("status", "pending").order("due_at").limit(5);
-    return (data ?? []).map((row) => `${row.topic} (around ${String(row.due_at).slice(0, 16).replace("T", " ")} UTC)`);
+    const { data } = await this.db.from("whatsapp_followups").select("topic,due_at").eq("jid", jid).eq("status", "pending").order("due_at").limit(25);
+    const lagos = (at: string) => new Date(Date.parse(at) + 3_600_000).toISOString().slice(0, 16).replace("T", " ");
+    return (data ?? []).map((row) => {
+      const reminder = decodeReminder(String(row.topic));
+      return reminder ? `Reminder they asked for: "${reminder.text}" at ${lagos(String(row.due_at))} Lagos time${reminder.repeat !== "none" ? `, repeats ${reminder.repeat}` : ""}`
+        : `Check-in you planned: ${row.topic} (around ${lagos(String(row.due_at))} Lagos time)`;
+    });
   }
 
   /** Claims follow-ups that are due, spacing check-ins so no chat gets more than one a day. */
-  async claimDue(limit = 5, now = new Date()): Promise<DueFollowUp[]> {
-    const { data, error } = await this.db.from("whatsapp_followups").select("id,owner_user_id,jid,is_group,topic,created_at")
-      .eq("status", "pending").lte("due_at", now.toISOString()).order("due_at").limit(limit * 2);
+  async claimDue(limit = 5, now = new Date(), options: { remindersOnly?: boolean } = {}): Promise<DueFollowUp[]> {
+    let query = this.db.from("whatsapp_followups").select("id,owner_user_id,jid,is_group,topic,created_at")
+      .eq("status", "pending").lte("due_at", now.toISOString());
+    if (options.remindersOnly) query = query.like("topic", "REMINDER|%");
+    const { data, error } = await query.order("due_at").limit(limit * 2);
     if (error) throw storeError(error, "Follow-ups are not available. Apply the whatsapp_proactive migration.");
     const claimed: DueFollowUp[] = [];
     const claimedChats = new Set<string>();
     for (const row of data ?? []) {
       if (claimed.length >= limit) break;
       const jid = String(row.jid);
+      // A reminder goes out at the time they chose: no spacing, no waiting for daytime. (The weekly
+      // digest is planned for Sunday evening only, so it needs no spacing either.)
+      if (decodeReminder(String(row.topic)) || String(row.topic) === DIGEST_TOPIC) {
+        const { data: won } = await this.db.from("whatsapp_followups").update({ status: "sending" }).eq("id", row.id).eq("status", "pending").select("id").maybeSingle();
+        if (won) claimed.push({ id: String(row.id), ownerId: String(row.owner_user_id), jid, isGroup: Boolean(row.is_group), topic: String(row.topic), createdAt: String(row.created_at) });
+        continue;
+      }
       if (claimedChats.has(jid)) {
         const later = outOfQuietHours(new Date(now.getTime() + MIN_HOURS_BETWEEN_CHECK_INS * 3_600_000));
         await this.db.from("whatsapp_followups").update({ due_at: later.toISOString() }).eq("id", row.id).eq("status", "pending");
         continue;
       }
-      const { data: last } = await this.db.from("whatsapp_followups").select("sent_at").eq("jid", row.jid).eq("status", "sent")
+      const { data: last } = await this.db.from("whatsapp_followups").select("sent_at").eq("jid", row.jid).eq("status", "sent").not("topic", "like", "REMINDER|%")
         .order("sent_at", { ascending: false }).limit(1).maybeSingle();
       const lastSent = last?.sent_at ? Date.parse(String(last.sent_at)) : 0;
       if (now.getTime() - lastSent < MIN_HOURS_BETWEEN_CHECK_INS * 3_600_000) {

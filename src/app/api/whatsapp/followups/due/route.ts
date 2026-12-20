@@ -6,7 +6,7 @@ import { serviceApiError } from "@/lib/service-bearer";
 import { ProactiveStore } from "@/memory/proactive-store";
 import { WhatsAppChatMemory } from "@/memory/whatsapp-memory";
 import { describeSettings, ensureEnglish } from "@/whatsapp/conversation";
-import { isQuietHours } from "@/whatsapp/proactive";
+import { decodeReminder, DIGEST_TOPIC, digestMessage, isQuietHours, reminderMessage } from "@/whatsapp/proactive";
 
 const requestSchema = z.object({ limit: z.number().int().min(1).max(10).default(5) }).strict();
 
@@ -23,14 +23,29 @@ Put a line containing only --- between messages.`;
 export async function POST(request: Request): Promise<Response> {
   const data = await parseServiceRequest(request, requestSchema, 1_000);
   if (data instanceof Response) return data;
-  if (isQuietHours()) return Response.json({ items: [] }, { headers: { "cache-control": "no-store" } });
   const store = new ProactiveStore();
   try {
     await store.releaseStuck();
-    const due = await store.claimDue(data.limit);
+    // At night only reminders they asked for go out; check-ins wait for the day.
+    const due = await store.claimDue(data.limit, new Date(), { remindersOnly: isQuietHours() });
     const model = createModelClient({ timeoutMs: 30_000 });
     const items: Array<{ id: string; jid: string; isGroup: boolean; messages: string[] }> = [];
     for (const followUp of due) {
+      const reminder = decodeReminder(followUp.topic);
+      if (reminder) {
+        items.push({ id: followUp.id, jid: followUp.jid, isGroup: followUp.isGroup, messages: [reminderMessage(reminder.text)] });
+        continue;
+      }
+      if (followUp.topic === DIGEST_TOPIC) {
+        const [upcoming, files] = await Promise.all([
+          store.upcomingReminders(followUp.jid, new Date(Date.now() + 7 * 86_400_000)).catch(() => []),
+          store.listFiles(followUp.ownerId, 100).catch(() => []),
+        ]);
+        const text = digestMessage(upcoming, files.length);
+        if (text) items.push({ id: followUp.id, jid: followUp.jid, isGroup: followUp.isGroup, messages: [text] });
+        else await store.finishFollowUp(followUp.id, "skipped");
+        continue;
+      }
       try {
         const memory = await WhatsAppChatMemory.open(followUp.jid);
         const context = await memory.loadContext(followUp.topic);

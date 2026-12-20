@@ -1948,7 +1948,8 @@ function delay(milliseconds: number): Promise<void> {
 
 /** Splits a model reply on "---" lines into at most 3 WhatsApp messages. */
 export function splitBubbles(reply: string): string[] {
-  const parts = reply.split(/^\s*-{3,}\s*$/m).map((part) => part.trim()).filter(Boolean);
+  // "---" on its own line splits messages; so does " --- " written inline by mistake.
+  const parts = reply.split(/^\s*-{3,}\s*$|[ \t]+-{3}[ \t]+/m).map((part) => part.trim()).filter(Boolean);
   if (parts.length <= 3) return parts.length ? parts : [reply.trim()];
   return [...parts.slice(0, 2), parts.slice(2).join("\n")];
 }

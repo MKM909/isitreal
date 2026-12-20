@@ -210,7 +210,7 @@ export function pickQuietCheckIns(chats: QuietChat[], history: FollowUpHistory[]
     if (theirs.length < 4 || !last) continue;
     const quietFor = now - last;
     if (quietFor < 24 * hour || quietFor > 72 * hour) continue;
-    const mine = history.filter((entry) => entry.jid === chat.jid);
+    const mine = history.filter((entry) => entry.jid === chat.jid && !entry.topic.startsWith("REMINDER|"));
     if (mine.some((entry) => entry.status === "pending" || entry.status === "sending")) continue;
     const lastSent = Math.max(0, ...mine.map((entry) => entry.sentAt ?? 0));
     if (lastSent && now - lastSent < 4 * 24 * hour) continue;
@@ -221,4 +221,90 @@ export function pickQuietCheckIns(chats: QuietChat[], history: FollowUpHistory[]
     picked.push({ ownerId: chat.ownerId, jid: chat.jid, topic: QUIET_CHECK_IN_TOPIC });
   }
   return picked;
+}
+
+// ---- Reminders ---------------------------------------------------------------------------
+// Stored as follow-ups whose topic starts "REMINDER|repeat|text", so no new table is needed.
+
+export type ReminderRepeat = "none" | "daily" | "weekly" | "monthly";
+export interface ReminderRequest { at: Date; repeat: ReminderRepeat; text: string }
+const REMINDER_PREFIX = "REMINDER|";
+
+export function encodeReminder(repeat: ReminderRepeat, text: string): string {
+  return `${REMINDER_PREFIX}${repeat}|${text.replace(/\|/g, "/").trim().slice(0, 260)}`;
+}
+
+export function decodeReminder(topic: string): { repeat: ReminderRepeat; text: string } | null {
+  if (!topic.startsWith(REMINDER_PREFIX)) return null;
+  const [, repeat = "none", ...rest] = topic.split("|");
+  return { repeat: (["daily", "weekly", "monthly"].includes(repeat) ? repeat : "none") as ReminderRepeat, text: rest.join("|") };
+}
+
+/** "Saturday 2026-12-20 14:05" in Lagos, for the chat model to work out "Friday at 6". */
+export function lagosNow(at: Date = new Date()): string {
+  const lagos = new Date(at.getTime() + 3_600_000);
+  const day = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][lagos.getUTCDay()];
+  return `${day} ${lagos.toISOString().slice(0, 16).replace("T", " ")}`;
+}
+
+/**
+ * Parses the chat model's REMIND line: "2026-12-25 18:00 | monthly | pay DSTV" (Lagos time),
+ * "cancel | DSTV", or none. A time in the past is refused (null), so nothing fires at once by mistake.
+ */
+export function parseReminder(value: string, now: Date = new Date()): ReminderRequest | { cancel: string } | null {
+  const text = value.trim();
+  if (!text || /^(none|n\/a|-|no)\.?$/i.test(text)) return null;
+  const cancel = text.match(/^cancel\s*(?:[|:]\s*(.*))?$/i);
+  if (cancel) return { cancel: (cancel[1] ?? "").trim().slice(0, 120) };
+  const parts = text.split("|").map((part) => part.trim());
+  const when = parts[0]?.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})$/);
+  if (!when) return null;
+  const repeatWord = (parts.length >= 3 ? parts[1] : "none")!.toLowerCase();
+  const repeat: ReminderRepeat = /daily|every ?day/.test(repeatWord) ? "daily" : /week/.test(repeatWord) ? "weekly" : /month/.test(repeatWord) ? "monthly" : "none";
+  const what = (parts.length >= 3 ? parts.slice(2) : parts.slice(1)).join(" ").trim();
+  if (what.length < 2) return null;
+  const at = new Date(Date.UTC(Number(when[1]), Number(when[2]) - 1, Number(when[3]), Number(when[4]) - 1, Number(when[5])));
+  if (!Number.isFinite(at.getTime()) || at.getTime() < now.getTime() - 60_000 || at.getTime() > now.getTime() + 400 * 86_400_000) return null;
+  return { at, repeat, text: what.slice(0, 260) };
+}
+
+/** When a repeating reminder fires next (monthly keeps the day, or the month's last day). */
+export function nextReminderAt(at: Date, repeat: ReminderRepeat, now: Date = new Date()): Date | null {
+  if (repeat === "none") return null;
+  let next = new Date(at);
+  const day = at.getUTCDate();
+  for (let guard = 0; guard < 500 && next.getTime() <= now.getTime(); guard += 1) {
+    if (repeat === "daily") next = new Date(next.getTime() + 86_400_000);
+    else if (repeat === "weekly") next = new Date(next.getTime() + 7 * 86_400_000);
+    else {
+      const candidate = new Date(next);
+      candidate.setUTCDate(1);
+      candidate.setUTCMonth(candidate.getUTCMonth() + 1);
+      const last = new Date(Date.UTC(candidate.getUTCFullYear(), candidate.getUTCMonth() + 1, 0)).getUTCDate();
+      candidate.setUTCDate(Math.min(day, last));
+      next = candidate;
+    }
+  }
+  return next;
+}
+
+/** The reminder as Ava sends it: her own words were already agreed, so no model is needed. */
+export function reminderMessage(text: string): string {
+  return `⏰ Reminder: ${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+}
+
+/** The Sunday-evening "your week" message: their reminders for the next 7 days (no model). */
+export const DIGEST_TOPIC = "DIGEST|week";
+
+export function digestMessage(reminders: Array<{ text: string; at: Date }>, savedFiles: number): string | null {
+  if (!reminders.length) return null;
+  const day = (at: Date) => {
+    const lagos = new Date(at.getTime() + 3_600_000);
+    const name = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][lagos.getUTCDay()];
+    const hours = lagos.getUTCHours();
+    const time = `${hours % 12 || 12}${lagos.getUTCMinutes() ? `:${String(lagos.getUTCMinutes()).padStart(2, "0")}` : ""}${hours < 12 ? "am" : "pm"}`;
+    return `${name} ${time}`;
+  };
+  const lines = reminders.slice(0, 10).map((reminder) => `• ${day(reminder.at)}: ${reminder.text}`);
+  return `Your week ahead 🗓️\n${lines.join("\n")}${savedFiles ? `\n\n(I'm also keeping ${savedFiles} file${savedFiles === 1 ? "" : "s"} for you. Just ask.)` : ""}\n\nTell me if anything changed.`;
 }

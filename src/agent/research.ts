@@ -32,13 +32,15 @@ export async function researchQuestion(
   const deadline = AbortSignal.timeout(BUDGET.totalMs);
   const toolSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const today = (dependencies.now?.() ?? new Date()).toISOString().slice(0, 10);
+  // "What's GTBank's customer care number?": scammers plant fake numbers, so only the official site counts.
+  const wantsNumber = asksForContactNumber(question);
 
   // 1. Plan: a few short keyword searches.
   let queries: string[] = [];
   try {
     const plan = await complete(dependencies.model, {
       purpose: "research_plan",
-      systemPrompt: `Plan web searches to answer a WhatsApp user's question. Today is ${today}; the user is in ${context.region || "Nigeria"}. Write up to ${BUDGET.maxQueries} short keyword search queries (3-8 words, no full sentences, no quotes), most useful first. Use the conversation to resolve "this"/"that". One query per line, each starting with "- ".`,
+      systemPrompt: `Plan web searches to answer a WhatsApp user's question. Today is ${today}; the user is in ${context.region || "Nigeria"}. Write up to ${BUDGET.maxQueries} short keyword search queries (3-8 words, no full sentences, no quotes), most useful first. Use the conversation to resolve "this"/"that".${wantsNumber ? " They want an organisation's contact number: aim at its own official website (e.g. \"GTBank official contact us page\")." : ""} One query per line, each starting with "- ".`,
       userPrompt: `${context.conversation ? `Recent conversation:\n${context.conversation}\n\n` : ""}Question: ${question}`,
       maxTokens: 200,
       signal,
@@ -86,6 +88,7 @@ export async function researchQuestion(
       "Lead with the direct answer. Add only the 1-3 most useful details. If results disagree or are thin, say so plainly; never invent facts.",
       "If it involves money, accounts or links, add one line of practical caution only if it actually matters.",
       context.style ? `How people text (tone only): ${context.style}` : "",
+      wantsNumber ? "They want an organisation's phone or WhatsApp number. Scammers plant fake 'customer care' numbers online, so ONLY give a number that appears on a page from that organisation's own official website (its own domain) in the results above. Numbers from blogs, directories, forums, social media posts or news sites don't count. If no official page shows one, say plainly you couldn't confirm it and tell them to use the number on the back of their card, in the official app, or on the official website (give the site's address if you know it). Remind them the real bank never asks for their PIN, OTP or password on a call." : "",
       "Under 120 words. You may split into 2 short messages with a line containing only ---.",
       "On the last line write SOURCES: followed by the numbers of the results you used, e.g. SOURCES: 1, 3",
     ].filter(Boolean).join("\n"),
@@ -99,7 +102,26 @@ export async function researchQuestion(
   const used = (sourceLine?.[1] ?? "").split(/[^\d]+/).map(Number).filter((n) => n >= 1 && n <= allSources.length);
   const sources = [...new Set(used.length ? used : [1])].slice(0, 3).map((n) => allSources[n - 1]!).filter(Boolean)
     .map((hit) => ({ title: fixMojibake(hit.title).slice(0, 120), url: hit.url }));
+  // A number in the answer must really be on a page that was read (never made up or taken from a snippet).
+  if (wantsNumber && phoneNumbersIn(answer).some((number) => !pages.some((page) => phoneNumbersIn(page.text).includes(number)))) {
+    return {
+      answer: "I couldn't confirm their real number from their official website just now, so I won't guess.\n---\nUse the number on the back of your card, in their official app, or on their official website. And remember: the real bank will never ask for your PIN, OTP or password.",
+      sources: [], queries,
+    };
+  }
   return { answer: answer || "I couldn't put together a clear answer from what I found.", sources, queries };
+}
+
+/** True for "what's the customer care number for X", "how do I call MTN", "Opay WhatsApp number". */
+export function asksForContactNumber(question: string): boolean {
+  return /\b(customer\s*care|customer\s*service|help\s*line|helpline|hot\s*line|hotline|call\s*cent(er|re)|contact\s*(number|line|details|info)|phone\s*number|whatsapp\s*number|toll[-\s]?free|number (for|of|to call)|how (do|can) i (call|reach|contact))\b/i.test(question);
+}
+
+/** Phone numbers in a text, as bare digits with a leading 0 for Nigerian numbers (07001234567, 234..). */
+export function phoneNumbersIn(text: string): string[] {
+  const found = text.match(/(?:\+?\d[\d\s().-]{6,18}\d)/g) ?? [];
+  return [...new Set(found.map((raw) => raw.replace(/\D/g, "")).filter((digits) => digits.length >= 7 && digits.length <= 15)
+    .map((digits) => digits.startsWith("234") && digits.length >= 11 ? `0${digits.slice(3)}` : digits))];
 }
 
 async function complete(model: ModelGateway, request: Parameters<ModelGateway["generateJson"]>[0]): Promise<string> {

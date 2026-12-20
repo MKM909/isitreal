@@ -5,7 +5,7 @@ import { serviceApiError } from "@/lib/service-bearer";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { chatOwners } from "@/lib/whatsapp-chat-owners";
 import { ProactiveStore } from "@/memory/proactive-store";
-import { pickQuietCheckIns, type QuietChat } from "@/whatsapp/proactive";
+import { lagosHour, pickQuietCheckIns, type QuietChat } from "@/whatsapp/proactive";
 
 const requestSchema = z.object({ jids: z.array(z.string().trim().min(5).max(200)).max(5_000) }).strict();
 
@@ -52,6 +52,13 @@ export async function POST(request: Request): Promise<Response> {
   for (const chat of picked.slice(0, 20)) {
     const ok = await store.scheduleFollowUp(chat.ownerId, chat.jid, { hours: 0, topic: chat.topic }).catch(() => false);
     if (ok) planned += 1;
+  }
+  // Sunday evening: a short "your week ahead" for people with reminders coming up.
+  const lagosDay = new Date(Date.now() + 3_600_000).getUTCDay();
+  if (lagosDay === 0 && lagosHour() >= 17 && lagosHour() < 21) {
+    for (const chat of await store.chatsWithReminders(new Date(Date.now() + 7 * 86_400_000)).catch(() => [])) {
+      if (await store.planDigest(chat.ownerId, chat.jid).catch(() => false)) planned += 1;
+    }
   }
   return Response.json({ planned }, { headers: { "cache-control": "no-store" } });
 }

@@ -7,6 +7,7 @@ import { isValidServiceBearer, serviceApiError } from "@/lib/service-bearer";
 import { ProactiveStore } from "@/memory/proactive-store";
 import { StickerStore } from "@/memory/sticker-store";
 import { describeTone, updateTone } from "@/style/tone";
+import { parseReminder } from "@/whatsapp/proactive";
 import { WhatsAppChatMemory } from "@/memory/whatsapp-memory";
 import { styleGuidanceFor } from "@/style/style-store";
 import { decideConversationTurn, groupAcknowledgement } from "@/whatsapp/conversation";
@@ -139,6 +140,8 @@ export async function POST(request: Request): Promise<Response> {
       decision.followUp === "cancel" ? proactive.cancelFollowUps(chatId)
         : decision.followUp ? proactive.scheduleFollowUp(memory.userId, chatId, decision.followUp).then(() => undefined)
         : Promise.resolve(),
+      // Reminders they asked for (in a group they still come to the group, where they asked).
+      remindAction(decision.remind, proactive, memory.userId, chatId),
       // People who message the bot privately see its Status (scam alerts and tips).
       chatId.endsWith("@g.us") ? Promise.resolve() : proactive.touchAudience([chatId, ...parsed.data.aliases].find((id) => id.endsWith("@s.whatsapp.net")) ?? chatId).catch(() => undefined),
       // The person told the bot in their own private chat that they clicked, paid, etc.:
@@ -161,4 +164,11 @@ export async function POST(request: Request): Promise<Response> {
     console.error("WhatsApp turn failed:", error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 300) : "unknown error");
     return serviceApiError("TURN_FAILED", "The conversation reply could not be generated.", 502);
   }
+}
+
+async function remindAction(value: string, proactive: ProactiveStore, ownerId: string, chatId: string): Promise<void> {
+  const reminder = parseReminder(value);
+  if (!reminder) return;
+  if ("cancel" in reminder) await proactive.cancelReminders(chatId, reminder.cancel);
+  else await proactive.scheduleReminder(ownerId, chatId, reminder);
 }
