@@ -6,6 +6,7 @@ import { HttpBodyError, readJsonLimited } from "@/lib/http-body";
 import { isValidServiceBearer, serviceApiError } from "@/lib/service-bearer";
 import { ProactiveStore } from "@/memory/proactive-store";
 import { StickerStore } from "@/memory/sticker-store";
+import { describeTone, updateTone } from "@/style/tone";
 import { WhatsAppChatMemory } from "@/memory/whatsapp-memory";
 import { styleGuidanceFor } from "@/style/style-store";
 import { decideConversationTurn, isBareAcknowledgement } from "@/whatsapp/conversation";
@@ -87,6 +88,11 @@ export async function POST(request: Request): Promise<Response> {
       speakerMemory ? proactive.listFiles(speakerMemory.userId, 30).catch(() => []) : Promise.resolve([]),
       new StickerStore().moods().catch(() => [] as string[]),
     ]);
+    // Their texting style, learned a little more with every message (DMs, or the speaker in a group).
+    const toneOwner = isGroupChat ? speakerMemory : memory;
+    const lastReply = [...loaded.turns].reverse().find((turn) => turn.role === "assistant")?.text;
+    const tone = toneOwner && !parsed.data.recordReply ? updateTone(await toneOwner.loadTone().catch(() => null), text, lastReply) : null;
+    if (tone && toneOwner) void toneOwner.saveTone(tone).catch(() => undefined);
     // Noted before answering, so a message they send while this one is being answered sees it.
     if (parsed.data.deferReply) await memory.addTurns([{ role: "user", text }]);
     const context = {
@@ -95,6 +101,7 @@ export async function POST(request: Request): Promise<Response> {
       savedFiles: savedFiles.map((file) => `${file.label} (${file.kind}, ${file.createdAt.slice(0, 10)})`),
       pendingFollowUps,
       stickerMoods,
+      tone: describeTone(tone) || undefined,
       speaker: speakerRecall ? { ...speakerRecall, files: speakerFiles.map((file) => `${file.label} (${file.kind})`) } : undefined,
       statusPost: statusPost || statusReply?.quoted
         ? { kind: statusPost?.kind ?? "post", caption: statusPost?.caption ?? statusReply?.quoted ?? "", details: statusPost ? JSON.stringify(statusPost.details).slice(0, 800) : undefined }

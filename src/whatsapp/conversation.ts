@@ -42,6 +42,8 @@ export interface ConversationContext {
   speaker?: { facts: string[]; related: string[]; files: string[] };
   /** Moods of stickers you can send (see STICKER). */
   stickerMoods?: string[];
+  /** How this person likes to be talked to, learned from how they text you. */
+  tone?: string;
 }
 
 /** Settings from the Is It Real dashboard (portal) for the account this chat is linked to. */
@@ -188,6 +190,7 @@ export function buildConversationPrompt(memory: ConversationContext, message: st
     sources: (entry.sources ?? []).slice(0, 4),
   })).join("\n");
   return [
+    ...(memory.tone ? [`This person (learned from how they text you; match them, it beats the general style below):\n${memory.tone}`] : []),
     ...(memory.style ? [`How real people text each other (copy the rhythm, length and tone ONLY; never copy their topics, names, facts or slang you don't understand):\n${memory.style.profile}${memory.style.examples ? `\nExamples:\n${memory.style.examples}` : ""}`] : []),
     ...(memory.profile ? [describeSettings(memory.profile)] : []),
     `What you remember from this ${memory.speaker ? "group" : "person"} (about them and the people and things in their life):\n${memory.facts.length ? memory.facts.map((fact) => `- ${fact}`).join("\n") : "(none yet)"}`,

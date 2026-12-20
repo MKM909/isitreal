@@ -1,3 +1,4 @@
+import type { ToneProfile } from "@/style/tone";
 import "server-only";
 
 import { createHash } from "node:crypto";
@@ -177,6 +178,21 @@ export class WhatsAppChatMemory {
     });
     if (error) throw new Error("The contact could not be saved.");
     return true;
+  }
+
+  /** How this person texts (see src/style/tone.ts): a small private summary, never their messages. */
+  async loadTone(): Promise<ToneProfile | null> {
+    const { data } = await this.db.from("memory_nodes").select("properties")
+      .eq("owner_user_id", this.userId).eq("node_type", "preference").eq("properties->>kind", "tone").limit(1).maybeSingle();
+    return ((data?.properties as { tone?: ToneProfile } | undefined)?.tone) ?? null;
+  }
+
+  async saveTone(tone: ToneProfile): Promise<void> {
+    const { data } = await this.db.from("memory_nodes").select("id")
+      .eq("owner_user_id", this.userId).eq("node_type", "preference").eq("properties->>kind", "tone").limit(1).maybeSingle();
+    const properties = { channel: "whatsapp", source: "observed", kind: "tone", tone };
+    if (data?.id) await this.db.from("memory_nodes").update({ properties }).eq("id", data.id);
+    else await this.db.from("memory_nodes").insert({ scope_id: this.scopeId, owner_user_id: this.userId, node_type: "preference", label: "Texting style", content: "How the user likes to text", properties });
   }
 
   /** The person's saved contacts whose name matches (all of them for an empty query). */
