@@ -57,3 +57,21 @@ test("safety warnings on a page aren't mistaken for requests for secrets", async
   const phishing = await page("<main><p>Enter your BVN and OTP below to unlock your account.</p></main>");
   assert.ok(phishing.indicators.some((item) => /sensitive/.test(item)));
 });
+
+test("hears Eva and other spellings, but not a group member who is called Eva", async () => {
+  const { mentionsAvaByName, looksLikeFollowUp, avaLikeFirstName } = await import("./message-utils");
+  for (const text of ["hey Eva", "Evah abeg check this", "Avaa!", "eva what do you think", "ask ava"]) assert.equal(mentionsAvaByName(text), true, text);
+  for (const text of ["evaluate it", "Evans said", "lava", "Java", "Ave Maria"]) assert.equal(mentionsAvaByName(text), false, text);
+  assert.equal(mentionsAvaByName("Eva are you coming?", ["eva"]), false);
+  assert.equal(mentionsAvaByName("Ava are you there?", ["eva"]), true);
+  assert.equal(avaLikeFirstName("Evah Johnson"), "evah");
+  assert.equal(avaLikeFirstName("Tunde"), null);
+  for (const text of ["what about the second one?", "thanks", "can u explain", "abeg how"]) assert.equal(looksLikeFollowUp(text), true, text);
+  for (const text of ["lol", "I'm going home now", "ok guys see you tomorrow lol".replace("you", "")]) assert.equal(looksLikeFollowUp(text), false, text);
+});
+
+test("notices a mistyped name where a name would go, and leaves ordinary words alone", async () => {
+  const { mistypesAvaName } = await import("./message-utils");
+  for (const text of ["Eav what do you think", "hey avs", "evq, check this", "is this true Evs?", "Aca abeg"]) assert.equal(mistypesAvaName(text), true, text);
+  for (const text of ["eve is coming", "via the bank app", "Ada said hi", "we are going", "I ate rice", "how far guys", "era don end"]) assert.equal(mistypesAvaName(text), false, text);
+});

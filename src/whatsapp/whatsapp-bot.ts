@@ -7,7 +7,7 @@ import { loadEnvConfig } from "@next/env";
 import pino from "pino";
 
 import type { InvestigationResponse } from "@/agent/contracts";
-import { collectHttpUrls, findAudioMessage, findContacts, findMediaMessage, findStickerMessage, formatInvestigationReply, hasUserContent, mentionsAvaByName, parseWhatsAppMessageContent } from "./message-utils";
+import { avaLikeFirstName, mistypesAvaName, collectHttpUrls, findAudioMessage, findContacts, findMediaMessage, findStickerMessage, formatInvestigationReply, hasUserContent, looksLikeFollowUp, mentionsAvaByName, parseWhatsAppMessageContent } from "./message-utils";
 import { waitForConnectionClose } from "./connection-lifecycle";
 import { createProgressMessageSelector, INITIAL_INVESTIGATION_ACKNOWLEDGEMENT } from "./progress-messages";
 import { createWhatsAppQrPage, createWhatsAppQrStatusPage } from "./qr-html";
@@ -392,7 +392,30 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     const context = getMessageContext(message.message);
     // Some group messages carry the author outside the key; fall back so a mention is never dropped.
     const sender = message.key.participant || message.participant || undefined;
-    if (isBotAddressed(context, botIds) || mentionsAvaByName(parseWhatsAppMessageContent(message.message).text)) {
+    // Untagged messages meant for her, found with plain text rules (no model, no tokens):
+    // her name in any common spelling, or a follow-up from someone she just answered.
+    const ownText = parseWhatsAppMessageContent(message.message).text;
+    const namesHere = groupAvaNames.get(jid) ?? new Set<string>();
+    const memberName = avaLikeFirstName(message.pushName);
+    if (memberName && !namesHere.has(memberName)) { namesHere.add(memberName); groupAvaNames.set(jid, namesHere); if (groupAvaNames.size > 2_000) groupAvaNames.delete(groupAvaNames.keys().next().value as string); }
+    const followKey = sender ? `${jid}|${sender.split("@")[0]!.split(":")[0]}` : "";
+    const tagsSomeoneElse = context.mentionedJids.some((mentioned) => !botIds.filter(Boolean).some((id) => mentioned.split("@")[0]!.split(":")[0] === id.split("@")[0]!.split(":")[0]));
+    const followingUp = Boolean(followKey && (groupFollowUps.get(followKey) ?? 0) > Date.now() && !tagsSomeoneElse && !context.quotedMessage && looksLikeFollowUp(ownText));
+    // A mistyped name ("Eav", "avs") gets a quick check, not a full reply: no model, no tokens.
+    if (followKey && !tagsSomeoneElse && !offline && namesHere.size === 0 && !mentionsAvaByName(ownText, namesHere) && !isBotAddressed(context, botIds) && mistypesAvaName(ownText)
+      && (typoAskedAt.get(followKey) ?? 0) < Date.now() - 30 * 60_000 && (typoAskedAt.get(jid) ?? 0) < Date.now() - 5 * 60_000) {
+      typoAskedAt.set(followKey, Date.now());
+      typoAskedAt.set(jid, Date.now());
+      if (typoAskedAt.size > 5_000) typoAskedAt.delete(typoAskedAt.keys().next().value as string);
+      groupFollowUps.set(followKey, Date.now() + GROUP_FOLLOW_UP_MS);
+      void socket.sendMessage(jid, { text: "Were you talking to me? 👀" }, { quoted: message }).then(rememberSent, () => undefined);
+      return;
+    }
+    if (isBotAddressed(context, botIds) || mentionsAvaByName(ownText, namesHere) || followingUp) {
+      if (followKey) {
+        groupFollowUps.set(followKey, Date.now() + GROUP_FOLLOW_UP_MS);
+        if (groupFollowUps.size > 5_000) groupFollowUps.delete(groupFollowUps.keys().next().value as string);
+      }
       const own = parseWhatsAppMessageContent(message.message).text ?? "";
       const quoted = context.quotedMessage ? parseWhatsAppMessageContent(context.quotedMessage).text : null;
       const asked = stripBotMentions(own, botIds);
@@ -541,6 +564,10 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   };
 
   /** Reviews a sticker someone sent (once per sticker); returns what it shows, or null. */
+  // Group members whose first name is one of Ava's spellings, and who she is mid-conversation with.
+  const groupAvaNames = new Map<string, Set<string>>();
+  const groupFollowUps = new Map<string, number>();
+  const typoAskedAt = new Map<string, number>();
   const learnedStickers = new Map<string, string | null>();
   const lastStickerImage = new Map<string, string>();
   const learnSticker = async (socket: WASocket, message: WAMessage): Promise<string | null> => {
@@ -1256,6 +1283,9 @@ function isInvestigationResponse(value: unknown): value is InvestigationResponse
   return isRecord(value) && typeof value.caseId === "string" && Array.isArray(value.claims)
     && Array.isArray(value.links) && Array.isArray(value.sources) && Array.isArray(value.advice);
 }
+
+/** How long after Ava answers someone in a group their next untagged question still goes to her. */
+const GROUP_FOLLOW_UP_MS = 3 * 60_000;
 
 function isBotAddressedQuote(context: { quotedAuthor?: string }, botIds: string[]): boolean {
   return Boolean(context.quotedAuthor && botIds.filter(Boolean).some((id) => id.split("@")[0]!.split(":")[0] === context.quotedAuthor!.split("@")[0]!.split(":")[0]));

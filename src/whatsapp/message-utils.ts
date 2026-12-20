@@ -220,9 +220,79 @@ export function hasUserContent(input: unknown): boolean {
   return Boolean(parsed.text || parsed.isImage || findMediaMessage(input) || findAudioMessage(input) || findStickerMessage(input) || findContacts(input).length);
 }
 
-/** True when a group message calls Ava by name ("Ava", "hey ava", "@ava"). */
-export function mentionsAvaByName(text: string | null | undefined): boolean {
-  return Boolean(text && /(^|[^\p{L}\p{N}_])@?ava(?![\p{L}\p{N}_])/iu.test(text));
+// The ways people write her name: Ava, Eva, Avah, Evaa... (plain text, no model).
+const AVA_NAME = /(^|[^\p{L}\p{N}_])@?([ae]va{1,2}h?)(?![\p{L}\p{N}_])/giu;
+
+/**
+ * True when a group message calls Ava by name ("Ava", "hey Eva", "@ava") without tagging her.
+ * `memberNames` are first names of people in the group: if someone there is called Eva,
+ * "Eva" alone means them, not her.
+ */
+export function mentionsAvaByName(text: string | null | undefined, memberNames: Iterable<string> = []): boolean {
+  if (!text) return false;
+  const taken = new Set([...memberNames].map((name) => name.toLowerCase().replace(/h$/, "").replace(/a+$/, "a")));
+  for (const match of text.matchAll(AVA_NAME)) {
+    const said = match[2]!.toLowerCase().replace(/h$/, "").replace(/a+$/, "a");
+    if (!taken.has(said)) return true;
+  }
+  return false;
+}
+
+// Real words and names one letter away from Ava/Eva, which are never typos of her name.
+const NOT_HER = new Set(["ave", "eve", "era", "eta", "via", "ana", "ada", "aba", "awa", "avo", "evo", "ova", "iva", "uva", "eva", "ava", "ea", "av", "ev", "va", "aa", "ee", "evan", "evas", "aval", "avia", "java", "lava", "diva", "kava", "nova", "deva", "leva", "reva", "neva", "eval", "even", "ever", "eave", "evil", "avid", "aver", "awe", "ewe", "eva's", "ava's", "and", "are", "any", "ago", "age", "via", "vas", "eat", "ear"]);
+
+/** True for a one-letter typo of her name ("eav", "avs", "evq", "Aa") */
+function typoOfAva(word: string): boolean {
+  const w = word.toLowerCase();
+  if (w.length < 2 || w.length > 4 || NOT_HER.has(w) || /^[ae]va{1,2}h?$/.test(w)) return false;
+  return ["ava", "eva"].some((name) => editDistanceAtMostOne(w, name));
+}
+
+function editDistanceAtMostOne(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a.length === b.length) {
+    const diff = [...a].map((ch, i) => ch !== b[i] ? i : -1).filter((i) => i >= 0);
+    return diff.length === 1 || (diff.length === 2 && diff[1] === diff[0]! + 1 && a[diff[0]!] === b[diff[1]!] && a[diff[1]!] === b[diff[0]!]);
+  }
+  if (Math.abs(a.length - b.length) !== 1) return false;
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  for (let i = 0; i < long.length; i += 1) if (long.slice(0, i) + long.slice(i + 1) === short) return true;
+  return false;
+}
+
+/**
+ * True when a group message seems to call her by a mistyped name: the typo stands where a name
+ * would ("Eav what do you think", "hey avs", "evq, check this", "is this real evs?").
+ */
+export function mistypesAvaName(text: string | null | undefined): boolean {
+  const said = text?.trim() ?? "";
+  if (!said) return false;
+  const words = said.split(/\s+/);
+  const bare = (word: string) => word.replace(/^[@"'(]+|[.,!?:;"')]+$/g, "");
+  const candidates = [
+    bare(words[0]!),
+    ...(/^(hey|hi|hello|yo|ok|okay|oya|abeg|pls|please|dear|thanks)$/i.test(bare(words[0]!)) && words[1] ? [bare(words[1])] : []),
+    ...(words.length > 1 && /[?!]$/.test(words.at(-1)!) ? [bare(words.at(-1)!)] : []),
+    ...words.filter((word) => /,$/.test(word)).map(bare),
+  ];
+  return candidates.some(typoOfAva);
+}
+
+/** A person's first name from their WhatsApp display name, when it is one of Ava's spellings. */
+export function avaLikeFirstName(pushName: string | null | undefined): string | null {
+  const first = pushName?.trim().split(/\s+/)[0]?.toLowerCase().replace(/[^\p{L}]/gu, "") ?? "";
+  return /^[ae]va{1,2}h?$/.test(first) ? first : null;
+}
+
+/**
+ * After Ava answers someone in a group, their next message (within a few minutes) that is
+ * aimed back at her: a question, "you"/"u", thanks, "what about...". Plain text rules only.
+ */
+export function looksLikeFollowUp(text: string | null | undefined): boolean {
+  const said = text?.trim() ?? "";
+  if (!said || said.split(/\s+/).length > 60) return false;
+  return /\?/.test(said)
+    || /(^|[^\p{L}])(yes|yeah|yh|ya|yep|sure|you|your|u|ur|una|yourself|thanks|thank you|thank u|thx|tnx|nice one|what about|how about|and if|but if|explain|tell me|abeg|pls|please)(?![\p{L}])/iu.test(said);
 }
 
 /** Contact cards in a message: name and international phone digits (from the vCard). */
