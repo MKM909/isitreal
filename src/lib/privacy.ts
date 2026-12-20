@@ -56,7 +56,7 @@ export const PRIVACY_SECTIONS: PrivacySection[] = [
     paragraphs: ["Parts of what you send pass through these providers to make a check work:"],
     items: [
       "WhatsApp (Meta): carries messages between you and Ava.",
-      "DeepSeek: the AI model that reads your message and writes Ava's answer.",
+      "Gemini: the AI model that reads your message and writes Ava's answer.",
       "Groq: turns voice notes into text.",
       "Brave Search: runs the web searches Ava uses to find sources. Search queries are built from your claim, not your identity.",
       "Google Safe Browsing: checks links against known phishing and malware lists.",

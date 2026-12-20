@@ -9,7 +9,7 @@ This is one TypeScript/Next.js codebase for the portal and the agent harness.
 - **Vercel:** Next.js landing page and, as it is built, the user portal.
 - **Render:** One Web Service (`render.yaml`, `npm run start:render`) that serves the Next.js app and runs the Baileys WhatsApp bot in the same process.
 - **Supabase:** User accounts and persistent investigation memory. The graph memory will use Postgres tables for nodes and edges, with `pgvector` for semantic retrieval.
-- **DeepSeek:** The reasoning model used by the investigation harness.
+- **Gemini:** The reasoning model used by the investigation harness.
 
 The root landing page remains the supplied reference design copied as-is, before product adaptation. It still has the reference product's copy, branding, assets, and links. The new portal foundation is separate at `/portal` so the reference landing page stays untouched.
 
