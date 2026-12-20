@@ -105,7 +105,7 @@ export async function POST(request: Request): Promise<Response> {
         : decision.followUp ? proactive.scheduleFollowUp(memory.userId, chatId, decision.followUp).then(() => undefined)
         : Promise.resolve(),
       // People who message the bot privately see its Status (scam alerts and tips).
-      chatId.endsWith("@g.us") ? Promise.resolve() : proactive.touchAudience(chatId).catch(() => undefined),
+      chatId.endsWith("@g.us") ? Promise.resolve() : proactive.touchAudience([chatId, ...parsed.data.aliases].find((id) => id.endsWith("@s.whatsapp.net")) ?? chatId).catch(() => undefined),
       // The person told the bot in their own private chat that they clicked, paid, etc.:
       // alert their trusted contacts about that, as the portal does (only if both sides opted in).
       !chatId.endsWith("@g.us") && decision.reported !== "none"

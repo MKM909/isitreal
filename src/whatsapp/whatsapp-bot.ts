@@ -739,7 +739,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   const postToStatus = async (socket: WASocket, post: { id: string; kind: string; caption: string; imageBase64: string }, audience: string[]): Promise<void> => {
     // Status is shown to the listed people (those who have messaged the bot) and the bot's own devices.
     const own = socket.user?.id ? jidNormalizedUser(socket.user.id) : "";
-    const viewers = [...new Set([...audience, own].filter(Boolean))];
+    const viewers = [...new Set([...audience.filter((jid) => jid.endsWith("@s.whatsapp.net")), own].filter(Boolean))];
+    if (viewers.length < 2) return; // no one but the bot itself to show it to
     let messageId: string | null = null;
     let ok = false;
     try {

@@ -35,6 +35,9 @@ export async function POST(request: Request): Promise<Response> {
   if (isQuietHours() && !data.force) return Response.json({ post: null }, { headers: { "cache-control": "no-store" } });
   const store = new ProactiveStore();
   try {
+    // A Status nobody can see isn't worth making (WhatsApp also rejects a post with no viewers).
+    const audience = await store.audience();
+    if (audience.length === 0) return Response.json({ post: null }, { headers: { "cache-control": "no-store" } });
     await store.expireDrafts();
     const recent = await store.recentPosts(10);
     const today = lagosDate();
@@ -59,7 +62,7 @@ export async function POST(request: Request): Promise<Response> {
     const id = await store.createPost({ kind: post.kind, topic: post.topic, caption: post.caption, details: { headline: post.headline, points: post.points, basedOn: post.basedOn } });
     return Response.json({
       post: { id, kind: post.kind, caption: post.caption, imageBase64: Buffer.from(image).toString("base64") },
-      audience: await store.audience(),
+      audience,
     }, { headers: { "cache-control": "no-store" } });
   } catch (error) {
     console.error("Status post failed:", error instanceof Error ? error.message.slice(0, 200) : "unknown");

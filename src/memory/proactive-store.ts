@@ -150,7 +150,8 @@ export class ProactiveStore {
   }
 
   async audience(limit = 500): Promise<string[]> {
-    const { data } = await this.db.from("whatsapp_status_audience").select("jid").order("last_seen_at", { ascending: false }).limit(limit);
+    // Status goes to phone-number ids; WhatsApp rejects the newer "lid" ids in a Status viewer list.
+    const { data } = await this.db.from("whatsapp_status_audience").select("jid").like("jid", "%@s.whatsapp.net").order("last_seen_at", { ascending: false }).limit(limit);
     return (data ?? []).map((row) => String(row.jid));
   }
 
