@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { collectHttpUrls, formatInvestigationReply, parseWhatsAppMessageContent } from "./message-utils";
+import { collectHttpUrls, formatInvestigationReply, parseWhatsAppMessageContent, quoteSourceMessage } from "./message-utils";
 
 test("extracts plain, extended, captioned, and ephemeral message text", () => {
   assert.deepEqual(parseWhatsAppMessageContent({ conversation: " hello " }), { text: "hello", isImage: false });
@@ -12,6 +12,14 @@ test("extracts plain, extended, captioned, and ephemeral message text", () => {
 
 test("extracts only distinct HTTP(S) URLs and removes trailing punctuation", () => {
   assert.deepEqual(collectHttpUrls("Check https://example.com/path, and https://example.com/path!"), ["https://example.com/path"]);
+});
+
+test("quotes the exact inbound message but not a synthetic recovery prompt", () => {
+  const incoming = { key: { id: "wamid-1" }, message: { conversation: "Check this" } };
+  const recovery = { key: { id: "catchup-1" }, message: { conversation: "Earlier message" } };
+
+  assert.equal(quoteSourceMessage(incoming), incoming);
+  assert.equal(quoteSourceMessage(recovery), undefined);
 });
 
 test("sends a natural finding, advice, and limitations separately without repeating the claim or score", () => {

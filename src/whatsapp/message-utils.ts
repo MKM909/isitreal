@@ -3,6 +3,11 @@ export interface ParsedWhatsAppMessage {
   isImage: boolean;
 }
 
+/** Returns a real inbound WAMessage for Baileys' quoted-message context; recovery prompts are synthetic. */
+export function quoteSourceMessage<T extends { key: { id?: string | null } }>(message: T): T | undefined {
+  return message.key.id?.startsWith("catchup-") ? undefined : message;
+}
+
 export function parseWhatsAppMessageContent(input: unknown): ParsedWhatsAppMessage {
   let content = asRecord(input);
   for (let depth = 0; depth < 5; depth += 1) {
