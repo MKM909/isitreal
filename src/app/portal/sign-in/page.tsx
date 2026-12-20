@@ -22,7 +22,7 @@ export default async function SignInPage({ searchParams }: { searchParams: Promi
       {params.error && <p role="alert" className="mt-5 rounded-xl bg-red-50 p-3 text-sm text-red-800">{params.error}</p>}
       {params.check_email && <p role="status" className="mt-5 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-900">Check your email to confirm your account, then sign in.</p>}
       <AuthForm next={next} />
-      <p className="mt-4 text-center text-sm text-neutral-500">Your email and password are handled by Supabase Auth.</p>
+      <p className="mt-4 text-center text-sm text-neutral-500">Your email and password are handled by Supabase Auth. See our <Link href="/privacy" className="underline underline-offset-2 hover:text-black">privacy policy</Link>.</p>
     </section>
   );
 }

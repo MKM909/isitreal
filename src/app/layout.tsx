@@ -1,7 +1,8 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono, Instrument_Serif, Inter, Lora, Poppins } from "next/font/google";
+import { Geist, Geist_Mono, Inter, Lora } from "next/font/google";
 import "./globals.css";
 import { SiteNavGate } from "@/components/SiteNavGate";
+import { AgentLinks } from "@/components/AgentLinks";
 import { Navigation } from "../components/Navigation";
 import { ogImage, seoDescription, siteConfig } from "../lib/site-config";
 import Script from "next/script";
@@ -16,12 +17,6 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-const instrumentSerif = Instrument_Serif({
-  variable: "--font-display",
-  subsets: ["latin"],
-  weight: "400",
-});
-
 const lora = Lora({
   variable: "--font-lora",
   subsets: ["latin"],
@@ -31,12 +26,6 @@ const lora = Lora({
 const inter = Inter({
   variable: "--font-inter",
   subsets: ["latin"],
-});
-
-const poppins = Poppins({
-  variable: "--font-poppins",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800", "900"],
 });
 
 const title = "Is It Real? | AI Fact-Checker & Scam Detector on WhatsApp";
@@ -125,7 +114,7 @@ export default function RootLayout({
   const umamiWebsiteId = process.env.NEXT_PUBLIC_UMAMI_WEBSITE_ID;
 
   return (
-    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} ${instrumentSerif.variable} ${lora.variable} ${inter.variable} ${poppins.variable} h-full antialiased`}>
+    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} ${lora.variable} ${inter.variable} h-full antialiased`}>
       <head>
         {umamiWebsiteId && (
           <Script
@@ -136,6 +125,7 @@ export default function RootLayout({
         )}
       </head>
       <body className="min-h-full flex flex-col bg-white text-slate-900">
+        <AgentLinks />
         <SiteNavGate>
           <Navigation />
         </SiteNavGate>

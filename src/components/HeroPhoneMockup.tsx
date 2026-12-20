@@ -1,6 +1,6 @@
 import Image from "next/image";
 
-const CLOUDINARY = "https://res.cloudinary.com/drstfd8gs/image/upload/f_webp,q_auto,w_480";
+const CLOUDINARY = "https://res.cloudinary.com/drstfd8gs/image/upload/f_auto,q_auto,w_480";
 
 /** Real screenshots of Ava on WhatsApp, stored compressed on Cloudinary. */
 const SCREENS = {

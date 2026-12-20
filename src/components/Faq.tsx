@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { FAQS } from "@/lib/faq";
 
 const serif = { fontFamily: "var(--font-lora), Georgia, serif" };
@@ -25,12 +25,68 @@ function Chevron({ open }: { open: boolean }) {
   return (
     <span
       aria-hidden
-      className={`flex size-6 shrink-0 items-center justify-center rounded-full transition-[transform,background-color,color] duration-300 ${open ? "rotate-180 bg-[#5c5a5a] text-white" : "bg-neutral-200/80 text-neutral-400"}`}
+      className={`flex size-6 shrink-0 items-center justify-center rounded-full transition-[transform,background-color,color] duration-[420ms] ease-[cubic-bezier(0.33,1,0.68,1)] ${open ? "rotate-180 bg-[#5c5a5a] text-white" : "bg-neutral-200/80 text-neutral-400"}`}
     >
       <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
         <path d="m8 10 4 4 4-4" />
       </svg>
     </span>
+  );
+}
+
+const EASE = "cubic-bezier(0.33, 1, 0.68, 1)";
+
+/**
+ * Animates to the content's measured pixel height. Transitioning grid-template-rows or
+ * height:auto is patchy across browsers (older iOS Safari snaps), and px heights animate
+ * the same everywhere. A ResizeObserver keeps the target right when text rewraps.
+ */
+function Panel({ id, open, children }: { id: string; open: boolean; children: ReactNode }) {
+  const inner = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(0);
+  const [still, setStill] = useState(false);
+
+  useEffect(() => {
+    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => setStill(query.matches);
+    sync();
+    query.addEventListener("change", sync);
+    return () => query.removeEventListener("change", sync);
+  }, []);
+
+  useEffect(() => {
+    const el = inner.current;
+    if (!el) return;
+    const measure = () => setHeight(el.offsetHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div
+      id={id}
+      role="region"
+      aria-hidden={!open}
+      className="overflow-hidden"
+      style={{ height: open ? height : 0, transition: still ? "none" : `height 420ms ${EASE}` }}
+    >
+      <div
+        ref={inner}
+        style={{
+          opacity: open ? 1 : 0,
+          transform: open ? "none" : "translateY(-6px)",
+          transition: still
+            ? "none"
+            : open
+            ? `opacity 320ms ease-out 80ms, transform 420ms ${EASE}`
+            : "opacity 160ms ease-in, transform 260ms ease-in",
+        }}
+      >
+        {children}
+      </div>
+    </div>
   );
 }
 
@@ -63,17 +119,11 @@ export function Faq() {
                 {item.q}
                 <Chevron open={isOpen} />
               </button>
-              <div
-                id={panelId}
-                role="region"
-                className={`grid transition-[grid-template-rows] duration-300 ease-out ${isOpen ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}
-              >
-                <div className="overflow-hidden">
-                  <p className="pb-6 pl-6 pr-16 text-[15px] leading-[1.55] text-[#6c6b6b]" style={sans}>
-                    <Answer text={item.a} />
-                  </p>
-                </div>
-              </div>
+              <Panel id={panelId} open={isOpen}>
+                <p className="pb-6 pl-6 pr-16 text-[15px] leading-[1.55] text-[#6c6b6b]" style={sans}>
+                  <Answer text={item.a} />
+                </p>
+              </Panel>
             </li>
           );
         })}

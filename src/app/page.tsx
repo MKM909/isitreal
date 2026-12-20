@@ -7,6 +7,7 @@ import { AvaFeatures } from "../components/AvaFeatures";
 import { PlatformDock } from "../components/PlatformDock";
 import { Testimonials } from "../components/Testimonials";
 import { Faq } from "../components/Faq";
+import { SiteFooter } from "../components/SiteFooter";
 import { FAQS, faqPlainText } from "../lib/faq";
 import { seoDescription } from "../lib/site-config";
 
@@ -271,7 +272,7 @@ export default function HomePage() {
               src="/longest-mountain-range.webp"
               alt="Mountain range"
               fill
-              unoptimized
+              sizes="(max-width: 1152px) 100vw, 1152px"
               className="object-cover object-center"
             />
             {/* Contrast vignette overlay */}
@@ -349,29 +350,7 @@ export default function HomePage() {
         </p>
       </section>
 
-      {/* ── Footer ── */}
-      <footer className="mt-auto bg-[#f7f7f7] pt-0 pb-10 text-xs text-neutral-500">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
-          <div className="border-t border-neutral-200 pt-6 text-center">
-            <p className="mx-auto max-w-3xl leading-relaxed">
-              Is It Real? helps you assess messages, images, links, and claims. Verify important details with official sources.
-            </p>
-            <p className="mt-3">© 2026 Is It Real? All rights reserved.</p>
-            <p className="mt-2 flex items-center justify-center gap-3">
-              <span>
-                Built by{" "}
-                <a href={siteConfig.author.url} className="underline-offset-2 hover:text-neutral-700 hover:underline">
-                  {siteConfig.author.name}
-                </a>
-              </span>
-              <span aria-hidden>·</span>
-              <a href="/llms.txt" title="Machine-readable product index for AI agents" className="underline-offset-2 hover:text-neutral-700 hover:underline">
-                llms.txt
-              </a>
-            </p>
-          </div>
-        </div>
-      </footer>
+      <SiteFooter />
     </div>
   );
 }
