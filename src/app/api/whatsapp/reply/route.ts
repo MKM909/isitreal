@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import type { InvestigationResponse } from "@/agent/contracts";
-import { DeepSeekClient } from "@/agent/model";
+import { createModelClient } from "@/agent/model-client";
 import { HttpBodyError, readJsonLimited } from "@/lib/http-body";
 import { isValidServiceBearer, serviceApiError } from "@/lib/service-bearer";
 import { WhatsAppChatMemory } from "@/memory/whatsapp-memory";
@@ -39,7 +39,7 @@ export async function POST(request: Request): Promise<Response> {
 
   try {
     const context = await memory.loadContext(parsed.data.message);
-    const messages = await writeResultReply(new DeepSeekClient({ timeoutMs: 30_000 }), context, parsed.data.message, result, request.signal, { group: parsed.data.chatId.endsWith("@g.us") });
+    const messages = await writeResultReply(createModelClient({ timeoutMs: 30_000 }), context, parsed.data.message, result, request.signal, { group: parsed.data.chatId.endsWith("@g.us") });
     void memory.saveInvestigation(parsed.data.submission, parsed.data.urls, result)
       .then(() => Promise.all([
         memory.addTurns([{ role: "assistant", text: messages.join("\n") }]),

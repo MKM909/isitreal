@@ -11,3 +11,6 @@ coverage/
 *.log
 
 .vercel
+
+# Local tool config
+.mcp.json

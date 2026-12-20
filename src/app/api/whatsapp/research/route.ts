@@ -2,7 +2,7 @@ import { after } from "next/server";
 import { z } from "zod";
 
 import { sharedWebSearch } from "@/agent/shared-search";
-import { DeepSeekClient } from "@/agent/model";
+import { createModelClient } from "@/agent/model-client";
 import { researchQuestion } from "@/agent/research";
 import { SafeWebFetcher } from "@/agent/web-fetch";
 import { HttpBodyError, readJsonLimited } from "@/lib/http-body";
@@ -44,7 +44,7 @@ export async function POST(request: Request): Promise<Response> {
       memory.loadContext(parsed.data.question),
       styleGuidanceFor(parsed.data.message).catch(() => undefined),
     ]);
-    const model = new DeepSeekClient({ timeoutMs: 30_000 });
+    const model = createModelClient({ timeoutMs: 30_000 });
     const result = await researchQuestion(
       { model, search: sharedWebSearch, fetcher: new SafeWebFetcher({ timeoutMs: 9_000 }) },
       parsed.data.question,

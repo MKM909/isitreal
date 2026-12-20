@@ -1,3 +1,4 @@
+import { createModelClient } from "./model-client";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
@@ -14,7 +15,7 @@ import type {
   LinkAssessment,
   LinkRisk,
 } from "./contracts";
-import { DeepSeekClient, type ModelGateway, type ModelPurpose } from "./model";
+import { type ModelGateway, type ModelPurpose } from "./model";
 import {
   buildSourceSearchPlan,
   isNigerianFactCheckSource,
@@ -483,7 +484,7 @@ export async function runInvestigation(
   options: InvestigationRunOptions = {},
 ): Promise<InvestigationResponse> {
   return createInvestigationHarness({
-    model: new DeepSeekClient(),
+    model: createModelClient(),
     search: sharedWebSearch,
     fetcher: new SafeWebFetcher(),
   }).run(input, options);

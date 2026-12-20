@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { DeepSeekClient } from "@/agent/model";
+import { createModelClient } from "@/agent/model-client";
 import { parseServiceRequest } from "@/lib/service-route";
 import { serviceApiError } from "@/lib/service-bearer";
 import { ProactiveStore } from "@/memory/proactive-store";
@@ -28,7 +28,7 @@ export async function POST(request: Request): Promise<Response> {
   try {
     await store.releaseStuck();
     const due = await store.claimDue(data.limit);
-    const model = new DeepSeekClient({ timeoutMs: 30_000 });
+    const model = createModelClient({ timeoutMs: 30_000 });
     const items: Array<{ id: string; jid: string; isGroup: boolean; messages: string[] }> = [];
     for (const followUp of due) {
       try {

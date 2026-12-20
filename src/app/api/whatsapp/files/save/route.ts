@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { z } from "zod";
 
-import { DeepSeekClient } from "@/agent/model";
+import { createModelClient } from "@/agent/model-client";
 import { detectScreenshotMime } from "@/agent/screenshot";
 import { CloudinaryFileStore } from "@/lib/cloudinary-files";
 import { serviceApiError } from "@/lib/service-bearer";
@@ -44,7 +44,7 @@ export async function POST(request: Request): Promise<Response> {
     uploaded = await cloudinary.upload(bytes, data.mimeType, `isitreal-files/${memory.userId}/${randomUUID()}${kind === "document" ? extension : ""}`, fileName);
     // A one-line description of photos, so "send me the picture of the receipt" finds it later.
     const imageMime = kind === "image" ? detectScreenshotMime(bytes) : null;
-    const description = imageMime ? await new DeepSeekClient({ timeoutMs: 25_000 }).generateText({
+    const description = imageMime ? await createModelClient({ timeoutMs: 25_000 }).generateText({
       purpose: "describe_file",
       systemPrompt: "Describe this photo in one short line (under 25 words) so its owner can find it later: what it shows, and the document type if it is one (receipt, ID card, certificate, screenshot of a chat...). Never copy ID numbers, account or card numbers, phone numbers or addresses.",
       userPrompt: `The owner called it "${data.label}".`,

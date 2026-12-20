@@ -1,3 +1,4 @@
+import { isModelConfigured } from "@/agent/model-client";
 import { z } from "zod";
 
 import { answerCaseFollowUp } from "@/agent/follow-up";
@@ -54,7 +55,7 @@ export async function POST(request: Request, context: { params: Promise<{ caseId
       freshnessNotice: true,
     });
   }
-  if (!process.env.DEEPSEEK_API_KEY?.trim()) return apiError("MODEL_UNAVAILABLE", "The follow-up service is not configured.", 503);
+  if (!isModelConfigured()) return apiError("MODEL_UNAVAILABLE", "The follow-up service is not configured.", 503);
 
   try {
     const result = await answerCaseFollowUp(user.id, caseId, parsed.data.message, caseRecord, store, request.signal, presentation);

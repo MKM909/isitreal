@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { DeepSeekClient } from "./model";
+import { createModelClient } from "./model-client";
 import type { PresentationPreferences } from "./personalization";
 import { selectCaseCitationIds } from "./case-citations";
 import type { CaseConversationMessage, SavedCaseSummary, SupabaseMemoryStore } from "@/memory/supabase-store";
@@ -100,7 +100,7 @@ export async function answerCaseFollowUp(
   const allowedMemory = [...new Map([...citedCaseSources, ...compactMemories].map((memory) => [memory.id, memory])).values()].slice(0, 14);
   const recentHistory = history.slice(-8).map((message) => ({ role: message.role, content: message.content.slice(0, 1_000) }));
 
-  const model = new DeepSeekClient();
+  const model = createModelClient();
   const raw = await model.generateJson({
     purpose: "case_follow_up",
     signal,

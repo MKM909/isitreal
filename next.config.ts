@@ -2,7 +2,29 @@ import type { NextConfig } from "next";
 
 const STATIC_ASSETS = "/:file*\\.(webp|png|jpg|jpeg|svg|ico|avif|woff2)";
 
+const supabaseOrigin = (() => {
+  try { return new URL(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").origin; } catch { return ""; }
+})();
+
+// Inline scripts stay allowed because Next.js bootstraps pages with them; everything else is locked
+// to this site plus the few services it really uses. Dev mode also needs eval for hot reload.
+const contentSecurityPolicy = [
+  "default-src 'self'",
+  `script-src 'self' 'unsafe-inline'${process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : ""} https://cloud.umami.is`,
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https://res.cloudinary.com",
+  "font-src 'self' data:",
+  `connect-src 'self' https://cloud.umami.is https://api-gateway.umami.dev ${supabaseOrigin} ${supabaseOrigin.replace(/^https:/, "wss:")}`.trim(),
+  "frame-src 'none'",
+  "frame-ancestors 'none'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  ...(process.env.NODE_ENV === "development" ? [] : ["upgrade-insecure-requests"]),
+].join("; ");
+
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
   images: {
     remotePatterns: [{ protocol: "https", hostname: "res.cloudinary.com" }],
     // AVIF first, then WebP: the smallest files the browser accepts.
@@ -23,6 +45,8 @@ const nextConfig: NextConfig = {
           { key: "X-Frame-Options", value: "DENY" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=()" },
+          { key: "Content-Security-Policy", value: contentSecurityPolicy },
+          { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
         ],
       },
       {

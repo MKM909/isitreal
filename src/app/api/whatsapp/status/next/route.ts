@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { DeepSeekClient } from "@/agent/model";
+import { createModelClient, type TextModel } from "@/agent/model-client";
 import { sharedWebSearch } from "@/agent/shared-search";
 import { serviceApiError } from "@/lib/service-bearer";
 import { parseServiceRequest } from "@/lib/service-route";
@@ -132,6 +132,6 @@ function letter(index: number): string {
   return index < 26 ? String.fromCharCode(65 + index) : `${String.fromCharCode(65 + Math.floor(index / 26) - 1)}${String.fromCharCode(65 + (index % 26))}`;
 }
 
-function model(): DeepSeekClient {
-  return new DeepSeekClient({ timeoutMs: 40_000 });
+function model(): TextModel {
+  return createModelClient({ timeoutMs: 40_000 });
 }

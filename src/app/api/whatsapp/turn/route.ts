@@ -1,7 +1,7 @@
 import { after } from "next/server";
 import { z } from "zod";
 
-import { DeepSeekClient } from "@/agent/model";
+import { createModelClient } from "@/agent/model-client";
 import { HttpBodyError, readJsonLimited } from "@/lib/http-body";
 import { isValidServiceBearer, serviceApiError } from "@/lib/service-bearer";
 import { ProactiveStore } from "@/memory/proactive-store";
@@ -90,7 +90,7 @@ export async function POST(request: Request): Promise<Response> {
     };
     const isGroup = chatId.endsWith("@g.us");
     const decision = await decideConversationTurn(
-      new DeepSeekClient({ timeoutMs: parsed.data.image ? 60_000 : 35_000 }), context, text, request.signal,
+      createModelClient({ timeoutMs: parsed.data.image ? 60_000 : 35_000 }), context, text, request.signal,
       { image: parsed.data.image, group: isGroup },
     );
     // Just a link (no claim): check exactly the link, not a rephrased question about it.

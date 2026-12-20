@@ -19,6 +19,7 @@ import {
 import { FORGET_COMMAND } from "./conversation";
 import { REFERS_TO_PICTURE } from "@/agent/image-look";
 import { candidateChatIds, findBroadcast } from "./broadcast";
+import { RateLimiter } from "@/lib/rate-limit";
 import { createSessionStoreClient, SessionKeyValueStore, SessionLease, useSupabaseAuthState } from "./supabase-auth-state";
 import { randomUUID } from "node:crypto";
 import { selectWhatsAppWebVersion } from "./wa-version";
@@ -87,6 +88,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   // the older reply is dropped (or cut short) and the newer turn answers with everything in view,
   // like a person who sees your new text and changes what they were about to say.
   const chatGen = new Map<string, number>();
+  // Abuse limits: one person (or one busy group) can't run up the model quota for everyone else.
+  // Generous for real people; the overall cap is set from WHATSAPP_MAX_MESSAGES_PER_HOUR.
+  const perPerson = new RateLimiter([{ max: 12, windowMs: 60_000 }, { max: 80, windowMs: 60 * 60_000 }, { max: 300, windowMs: 24 * 60 * 60_000 }]);
+  const perGroup = new RateLimiter([{ max: 40, windowMs: 60_000 }, { max: 500, windowMs: 60 * 60_000 }]);
+  const overall = new RateLimiter([{ max: Math.max(50, Number(process.env.WHATSAPP_MAX_MESSAGES_PER_HOUR) || 600), windowMs: 60 * 60_000 }]);
+  const limitNoticeSent = new RateLimiter([{ max: 1, windowMs: 60 * 60_000 }]);
   // Messages the bot sent, kept so WhatsApp can ask for a re-send when a phone couldn't decrypt one.
   // Without this, people see "Waiting for this message" forever and think the bot never answered.
   const sentMessages = new Map<string, NonNullable<WAMessage["message"]>>();
@@ -265,6 +272,13 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       seenMessageIds.add(messageId);
       if (seenMessageIds.size > 5_000) seenMessageIds.delete(seenMessageIds.values().next().value as string);
     }
+    if (isGroupJid(jid) ? !perGroup.take(jid) : !perPerson.take(jid) || !overall.take("all")) {
+      console.warn(isGroupJid(jid) ? "Skipped a group message: the group is over its message limit." : "Skipped a message: over the message limit.");
+      if (!isGroupJid(jid) && limitNoticeSent.take(jid)) {
+        void sendText(socket, jid, "You've sent me a lot of messages in a short time, so I'm taking a short break from this chat 🙏 Try again in a little while.").catch(() => undefined);
+      }
+      return;
+    }
     // DMs are answered the moment they arrive; group messages are batched on the scan interval.
     if (!isGroupJid(jid)) {
       chatGen.set(jid, (chatGen.get(jid) ?? 0) + 1);
@@ -420,7 +434,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     // Which message they swiped to reply to (WhatsApp "reply"), so a bare "nope" makes sense.
     const quotedText = !group && !statusReply && replyContext?.quotedMessage ? parseWhatsAppMessageContent(replyContext.quotedMessage).text : null;
     const quotedFromBot = Boolean(quotedText && isBotAddressedQuote(replyContext!, [socket.user?.id ?? "", socket.user?.lid ?? ""]));
-    let text = parsed.text ?? "";
+    // Long pastes are cut: a real message to check fits easily, and it caps what one message can cost.
+    let text = (parsed.text ?? "").slice(0, 4_000);
     let checkStarted = false;
     let turnImage: { base64: string; mimeType: "image/jpeg" | "image/png" | "image/webp" } | undefined;
     const finishExchange = (startedAt: number) => {
@@ -575,11 +590,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           }
           const linkCode = !group && !imageSource ? text.match(/^\s*!?link\s*(\d{3})\s*-?\s*(\d{3})\s*$/i) : null;
           if (linkCode) {
-            const linked = await callServiceApi<{ linked: boolean; name: string | null }>(
+            const linked = await callServiceApi<{ linked: boolean; name: string | null; limited?: boolean }>(
               apiUrl, apiToken, "/api/whatsapp/link", { chatId: jid, aliases, code: `${linkCode[1]}${linkCode[2]}` },
             ).catch(() => null);
             await say(!linked ? "Sorry, I couldn't link your account just now. Please try again in a minute."
               : linked.linked ? `Done${linked.name && linked.name !== "your account" ? `, ${linked.name}` : ""}! This chat is now linked to your Is It Real account. I'll use your settings, your checks will show in the portal, and your trusted contacts will get the alerts you chose.`
+              : linked.limited ? "Too many codes that didn't work, so I've paused linking for a bit. Please wait 15 minutes, get a fresh code from the Is It Real website and send it then."
               : "That code didn't work. It may have expired. Please get a new code from the Is It Real website and send it again.");
             return;
           }

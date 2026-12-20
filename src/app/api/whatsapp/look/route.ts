@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { describeSentImage, LOOK_SYSTEM_PROMPT, parseImageLook } from "@/agent/image-look";
-import { DeepSeekClient } from "@/agent/model";
+import { createModelClient } from "@/agent/model-client";
 import { detectScreenshotMime, MAX_SCREENSHOT_BYTES } from "@/agent/screenshot";
 import { serviceApiError } from "@/lib/service-bearer";
 import { parseServiceRequest } from "@/lib/service-route";
@@ -23,7 +23,7 @@ export async function POST(request: Request): Promise<Response> {
   const mimeType = detectScreenshotMime(bytes);
   if (!mimeType) return serviceApiError("UNSUPPORTED_IMAGE", "Use a PNG, JPEG, or WebP image.", 415);
   try {
-    const raw = await new DeepSeekClient({ timeoutMs: 45_000 }).generateText({
+    const raw = await createModelClient({ timeoutMs: 45_000 }).generateText({
       purpose: "describe_image",
       systemPrompt: LOOK_SYSTEM_PROMPT,
       userPrompt: "Look at this picture and answer in the format.",

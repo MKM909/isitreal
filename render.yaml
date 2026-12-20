@@ -27,6 +27,9 @@ services:
         value: "true"
       - key: INVESTIGATION_API_TOKEN
         generateValue: true
+      # Google AI Studio keys, comma-separated; rotated so the free tiers add up.
+      - key: GEMINI_API_KEYS
+        sync: false
       - key: DEEPSEEK_API_KEY
         sync: false
       - key: GROQ_API_KEY
