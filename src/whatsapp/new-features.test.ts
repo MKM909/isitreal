@@ -75,3 +75,15 @@ test("notices a mistyped name where a name would go, and leaves ordinary words a
   for (const text of ["Eav what do you think", "hey avs", "evq, check this", "is this true Evs?", "Aca abeg"]) assert.equal(mistypesAvaName(text), true, text);
   for (const text of ["eve is coming", "via the bank app", "Ada said hi", "we are going", "I ate rice", "how far guys", "era don end"]) assert.equal(mistypesAvaName(text), false, text);
 });
+
+test("reads one emoji reaction from the model's answer", async () => {
+  const { singleEmoji, parseTurnText } = await import("./conversation");
+  assert.equal(singleEmoji("😂"), "😂");
+  assert.equal(singleEmoji("😂 (it was funny)"), "😂");
+  assert.equal(singleEmoji("❤️"), "❤️");
+  assert.equal(singleEmoji("👍🏽"), "👍🏽");
+  assert.equal(singleEmoji("none"), "");
+  const parsed = parseTurnText("ACTION: reply\nCLAIM: none\nREPORTED: none\nREMEMBER: none\nFOLLOWUP: none\nSTICKER: none\nREACT: 😂\nREPLY:");
+  assert.equal(parsed.react, "😂");
+  assert.equal(parsed.reply, "");
+});

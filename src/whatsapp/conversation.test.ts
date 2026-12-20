@@ -67,10 +67,10 @@ test("forget command", () => {
 
 test("parses the labelled chat format, including multi-line replies and remembered facts", () => {
   assert.deepEqual(parseTurnText("ACTION: reply\nCLAIM: none\nREMEMBER: Name: Ada | Lives in Jos\nREPLY: Nice to meet you, Ada!\nHow can I help?"), {
-    action: "reply", reply: "Nice to meet you, Ada!\nHow can I help?", claimToCheck: "", remember: ["Name: Ada", "Lives in Jos"], reported: "none", followUp: null, sticker: "",
+    action: "reply", reply: "Nice to meet you, Ada!\nHow can I help?", claimToCheck: "", remember: ["Name: Ada", "Lives in Jos"], reported: "none", followUp: null, sticker: "", react: "",
   });
   assert.deepEqual(parseTurnText("ACTION: investigate\nCLAIM: FG is sharing N30,000 to students.\nREMEMBER: none\nREPLY:"), {
-    action: "investigate", reply: "", claimToCheck: "FG is sharing N30,000 to students.", remember: [], reported: "none", followUp: null, sticker: "",
+    action: "investigate", reply: "", claimToCheck: "FG is sharing N30,000 to students.", remember: [], reported: "none", followUp: null, sticker: "", react: "",
   });
   assert.equal(parseTurnText("Just a plain reply without labels").reply, "Just a plain reply without labels");
   assert.equal(parseTurnText("ACTION: reply\nCLAIM: none\nREPORTED: paid_money\nREMEMBER: none\nREPLY: Call your bank now.").reported, "paid_money");

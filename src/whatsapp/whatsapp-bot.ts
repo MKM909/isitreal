@@ -564,53 +564,87 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
 
   // Messages to someone's saved contact wait for their "yes" (they see the exact text first).
   type Outbound = { to: string; name: string; text: string; at: number; inGroup?: boolean };
-  const pendingOutbound = new Map<string, Outbound>();
+  const pendingOutbound = new Map<string, Outbound[]>();
   // Messaging people who never wrote to Ava is what gets numbers banned: kept rare.
   const outboundPerOwner = new RateLimiter([{ max: 5, windowMs: 24 * 60 * 60_000 }]);
   const outboundOverall = new RateLimiter([{ max: 1, windowMs: 20_000 }, { max: 25, windowMs: 24 * 60 * 60_000 }]);
+  const MAX_RECIPIENTS = 5;
+  /** "Tunde, Chioma and my mum" → ["Tunde", "Chioma", "my mum"]. */
+  const splitRecipients = (who: string): string[] => [...new Set(who.split(/\s*(?:,|;|&|\+|\band\b|\bplus\b)\s*/i).map((name) => name.replace(/^@/, "").trim()).filter(Boolean))];
+  /**
+   * Drafts a message for one or more people (saved contacts, or in a group someone tagged or named
+   * there). Nothing is sent until the person who asked says yes; they see the exact text first.
+   */
   const prepareContactMessage = async (jid: string, aliases: string[], claim: string, senderName: string, say: (text: string) => Promise<void>, fromGroup?: { group: string; tagged: Array<{ name: string; jid: string }>; key: string }): Promise<void> => {
     const [who = "", body = ""] = claim.split(/\s*=>\s*/, 2);
     if (!body.trim()) { await say("What would you like me to tell them?"); return; }
-    if (fromGroup) {
-      // From a group: someone they tagged, or someone who has been talking in this group.
-      const wanted = who.toLowerCase().replace(/^@/, "").trim();
-      const members = [...(groupMembers.get(fromGroup.group)?.values() ?? [])];
-      const matches = fromGroup.tagged.length === 1 ? fromGroup.tagged
-        : [...fromGroup.tagged, ...members].filter((member, index, all) => all.findIndex((other) => other.jid === member.jid) === index)
-          .filter((member) => wanted && (member.name.toLowerCase() === wanted || member.name.toLowerCase().split(/\s+/).includes(wanted)));
-      if (matches.length > 1) { await say("Which one do you mean? Tag them so I know who 🙏"); return; }
-      if (matches.length === 1) {
-        const target = matches[0]!;
-        const from = senderName.trim() ? senderName.trim().slice(0, 40) : "someone in your group";
-        const text = `Hi ${target.name.split(/\s+/)[0]}, it's Ava (an assistant on WhatsApp) with a message from ${from}:\n\n${body.trim().slice(0, 1_000)}`;
-        pendingOutbound.set(fromGroup.key, { to: target.jid, name: target.name, text, at: Date.now(), inGroup: true });
-        await say(`I'll DM ${target.name} this:\n\n"${text}"\n\nReply *yes* to send it, or tell me what to change.`);
-        return;
+    const wanted = splitRecipients(who);
+    if (wanted.length > MAX_RECIPIENTS) { await say(`I can message up to ${MAX_RECIPIENTS} people at a time. Who should I start with?`); return; }
+    const from = senderName.trim() ? senderName.trim().slice(0, 40) : fromGroup ? "someone in your group" : "a friend";
+    const found: Array<{ name: string; to: string; inGroup?: boolean }> = [];
+    const missing: string[] = [];
+    const unclear: Array<{ name: string; options: string[] }> = [];
+    const members = fromGroup ? [...fromGroup.tagged, ...(groupMembers.get(fromGroup.group)?.values() ?? [])].filter((member, index, all) => all.findIndex((other) => other.jid === member.jid) === index) : [];
+    // In a group, everyone tagged counts even if they weren't named in words.
+    const names = fromGroup && fromGroup.tagged.length && wanted.every((name) => /^(them|both|all|everyone|these people)$/i.test(name) || !name) ? fromGroup.tagged.map((person) => person.name) : wanted.length ? wanted : fromGroup?.tagged.map((person) => person.name) ?? [];
+    for (const name of names.slice(0, MAX_RECIPIENTS)) {
+      const lower = name.toLowerCase();
+      if (fromGroup) {
+        const matches = members.filter((member) => member.name.toLowerCase() === lower || member.name.toLowerCase().split(/\s+/).includes(lower));
+        if (matches.length === 1) { found.push({ name: matches[0]!.name, to: matches[0]!.jid, inGroup: true }); continue; }
+        if (matches.length > 1) { unclear.push({ name, options: matches.map((member) => member.name) }); continue; }
+      }
+      const result = await callServiceApi<{ contacts: Array<{ name: string; phone: string }> }>(apiUrl, apiToken, "/api/whatsapp/contacts", { op: "find", chatId: jid, aliases, query: name.slice(0, 120) }).catch(() => null);
+      if (!result) { await say("Sorry, I can't reach your contacts right now. Try again in a minute?"); return; }
+      if (result.contacts.length === 1) found.push({ name: result.contacts[0]!.name, to: `${result.contacts[0]!.phone}@s.whatsapp.net` });
+      else if (result.contacts.length > 1) unclear.push({ name, options: result.contacts.map((contact) => contact.name) });
+      else missing.push(name);
+    }
+    const people = found.filter((person, index) => found.findIndex((other) => other.to === person.to) === index);
+    if (unclear.length) { await say(`Which ${unclear[0]!.name} do you mean?\n${unclear[0]!.options.map((option) => `• ${option}`).join("\n")}`); return; }
+    if (!people.length) {
+      await say(fromGroup ? "Who should I message? Tag them, or share their contact with me in a DM." : `I don't have ${missing.join(", ") || "that person"} in your saved contacts yet. Share their contact card with me first (tap 📎 → Contact).`);
+      return;
+    }
+    const drafts = people.map((person) => ({ to: person.to, name: person.name, inGroup: person.inGroup, at: Date.now(),
+      // Honest about who is writing: Ava passes the message on; she never pretends to be the person.
+      text: `Hi ${person.name.split(/\s+/)[0]}, it's Ava (an assistant on WhatsApp) with a message from ${from}:\n\n${body.trim().slice(0, 1_000)}` }));
+    pendingOutbound.set(fromGroup?.key ?? jid, drafts);
+    const list = people.map((person) => person.name).join(", ");
+    const note = missing.length ? `\n\n(I don't have ${missing.join(", ")} saved, so they're left out. Share their contact with me to add them.)` : "";
+    await say(people.length === 1
+      ? `I'll ${fromGroup ? "DM" : "send this to"} ${list}${fromGroup ? " this" : ""}:\n\n"${drafts[0]!.text}"${note}\n\nReply *yes* to send it, or tell me what to change.`
+      : `I'll send each of them (${list}) their own private message:\n\n"${drafts[0]!.text.replace(people[0]!.name.split(/\s+/)[0]!, "<name>")}"${note}\n\nReply *yes* to send them, or tell me what to change.`);
+  };
+  const deliverToContacts = async (socket: WASocket, jid: string, aliases: string[], drafts: Outbound[], say: (text: string) => Promise<void>): Promise<void> => {
+    const sent: string[] = [];
+    const failed: string[] = [];
+    let held = 0;
+    for (const draft of drafts) {
+      if (!outboundPerOwner.take(jid)) { held = drafts.length - sent.length - failed.length; break; }
+      // One message every 20 seconds across all of Ava, so several at once never look like spam.
+      let waited = 0;
+      while (!outboundOverall.take("all") && waited < 60_000) { await new Promise((resolve) => setTimeout(resolve, 5_000)); waited += 5_000; }
+      if (waited >= 60_000) { held = drafts.length - sent.length - failed.length; break; }
+      // Someone from a group is on WhatsApp already; a saved number is checked first.
+      const exists = draft.inGroup ? [{ exists: true, jid: draft.to }] : await activeSocket?.onWhatsApp(draft.to).catch(() => undefined);
+      if (!exists?.[0]?.exists) { failed.push(`${draft.name} (not on WhatsApp)`); continue; }
+      try {
+        await sendText(socket, exists[0].jid, draft.text);
+        sent.push(draft.name);
+      } catch {
+        failed.push(draft.name);
       }
     }
-    const found = await callServiceApi<{ contacts: Array<{ name: string; phone: string }> }>(apiUrl, apiToken, "/api/whatsapp/contacts", { op: "find", chatId: jid, aliases, query: who.slice(0, 120) }).catch(() => null);
-    if (!found) { await say("Sorry, I can't reach your contacts right now. Try again in a minute?"); return; }
-    if (found.contacts.length === 0) { await say(`I don't have ${who || "that person"} in your saved contacts yet. Share their contact card with me first (tap 📎 → Contact).`); return; }
-    if (found.contacts.length > 1) { await say(`Which one do you mean?\n${found.contacts.map((contact) => `• ${contact.name}`).join("\n")}`); return; }
-    const contact = found.contacts[0]!;
-    const from = senderName.trim() ? senderName.trim().slice(0, 40) : "a friend";
-    // Honest about who is writing: Ava passes the message on; she never pretends to be the person.
-    const text = `Hi ${contact.name.split(/\s+/)[0]}, it's Ava (an assistant on WhatsApp) with a message from ${from}:\n\n${body.trim().slice(0, 1_000)}`;
-    pendingOutbound.set(jid, { to: `${contact.phone}@s.whatsapp.net`, name: contact.name, text, at: Date.now() });
-    await say(`I'll send this to ${contact.name}:\n\n"${text}"\n\nReply *yes* to send it, or tell me what to change.`);
-  };
-  const deliverToContact = async (socket: WASocket, jid: string, aliases: string[], outbound: Outbound, say: (text: string) => Promise<void>): Promise<void> => {
-    if (!outboundPerOwner.take(jid) || !outboundOverall.take("all")) { await say("I've sent quite a few messages for people today, so I'm holding this one. Try again tomorrow 🙏"); return; }
-    // Someone from a group is on WhatsApp already; a saved number is checked first.
-    const exists = outbound.inGroup ? [{ exists: true, jid: outbound.to }] : await activeSocket?.onWhatsApp(outbound.to).catch(() => undefined);
-    if (!exists?.[0]?.exists) { await say(`${outbound.name}'s number doesn't seem to be on WhatsApp, so I couldn't send it.`); return; }
-    try {
-      await sendText(socket, exists[0].jid, outbound.text);
-      await say(`Sent to ${outbound.name} ✅`);
-      void callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: "-", recordReply: `(Sent a message to ${outbound.name} for them.)`, skipUser: true }).catch(() => undefined);
-      console.info("Sent a message to a saved contact on someone's request.");
-    } catch {
-      await say(`Sorry, I couldn't send it to ${outbound.name} just now.`);
+    const parts = [
+      sent.length ? `Sent to ${sent.join(", ")} ✅` : "",
+      failed.length ? `Couldn't send to ${failed.join(", ")}.` : "",
+      held ? `I've sent quite a few messages for you today, so I'm holding the other ${held}. Try again tomorrow 🙏` : "",
+    ].filter(Boolean);
+    await say(parts.join("\n") || "Sorry, I couldn't send it just now.");
+    if (sent.length) {
+      void callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: "-", recordReply: `(Sent a message to ${sent.join(", ")} for them.)`, skipUser: true }).catch(() => undefined);
+      console.info(`Sent a message to ${sent.length} contact(s) on someone's request.`);
     }
   };
 
@@ -838,8 +872,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           const outbound = pendingOutbound.get(outboundKey);
           if (outbound && text) {
             pendingOutbound.delete(outboundKey);
-            if (Date.now() - outbound.at < 15 * 60_000 && /^\s*(yes|yeah|yep|yup|ok(ay)?|sure|send( it)?|go ahead|do it)\b[\s.!👍]*$/i.test(text)) {
-              await deliverToContact(socket, jid, aliases, outbound, say);
+            if (Date.now() - (outbound[0]?.at ?? 0) < 15 * 60_000 && /^\s*(yes|yeah|yep|yup|ok(ay)?|sure|send( it)?|go ahead|do it)\b[\s.!👍]*$/i.test(text)) {
+              await deliverToContacts(socket, group ? (speakerIds[0] ?? jid) : jid, group ? speakerIds.slice(1) : aliases, outbound, say);
               return;
             }
             if (/^\s*(no|nope|don'?t|cancel|stop|wait)\b/i.test(text)) {
@@ -930,7 +964,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             console.info("Skipped a group message: replied to the same person too often just now.");
             return;
           }
-          const turn = await callServiceApi<{ action: "reply" | "investigate" | "search" | "save_file" | "get_file" | "rename_file" | "delete_file" | "message_contact" | "ignore"; reply: string; claimToCheck: string; sticker?: string; firstContact?: boolean; settings?: { region: string; language: string } }>(
+          const turn = await callServiceApi<{ action: "reply" | "investigate" | "search" | "save_file" | "get_file" | "rename_file" | "delete_file" | "message_contact" | "ignore"; reply: string; claimToCheck: string; sticker?: string; react?: string; firstContact?: boolean; settings?: { region: string; language: string } }>(
             apiUrl, apiToken, "/api/whatsapp/turn", {
               chatId: jid,
               aliases,
@@ -954,8 +988,13 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
                 () => callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: "-", recordReply: WELCOME_CAPABILITIES, skipUser: true }),
               ).catch(() => undefined);
             }
-            if (turn.action === "ignore") {
-              console.info("Group message needed no reply.");
+            // An emoji reaction on their message, the way a friend taps 😂 (with or instead of a reply).
+            if (turn.react && !superseded() && message.key.id) {
+              await socket.sendMessage(jid, { react: { text: turn.react, key: message.key } }).catch(() => undefined);
+              if (!turn.reply && !turn.sticker) console.info("Reacted to a WhatsApp message.");
+            }
+            if (turn.action === "ignore" || (turn.action === "reply" && !turn.reply && !turn.sticker)) {
+              if (!turn.react) console.info("Group message needed no reply.");
               return;
             }
             if (turn.action === "reply") {
