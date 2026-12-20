@@ -190,3 +190,35 @@ export function isRepeatTopic(topic: string, recentTopics: string[]): boolean {
   });
 }
 
+
+export interface QuietChat { ownerId: string; jid: string; turns: Array<{ role: string; at: number }> }
+export interface FollowUpHistory { jid: string; status: string; topic: string; sentAt: number | null; createdAt: number }
+
+export const QUIET_CHECK_IN_TOPIC = "Quiet check-in: you haven't chatted for a day or two. Say hi like a friend and follow up on what you last talked about (how did it go, did it get sorted, anything they still need help with). If the last chat was just small talk, a simple warm 'how far, how's your week going?' is fine.";
+
+/**
+ * Private chats worth a "haven't heard from you" check-in: a real conversation (at least 4 of their
+ * messages in two weeks), quiet for 1-3 days, no other check-in planned or sent in the last 4 days,
+ * and they answered the last one Ava sent (an ignored check-in means stop).
+ */
+export function pickQuietCheckIns(chats: QuietChat[], history: FollowUpHistory[], now = Date.now()): Array<{ ownerId: string; jid: string; topic: string }> {
+  const hour = 3_600_000;
+  const picked: Array<{ ownerId: string; jid: string; topic: string }> = [];
+  for (const chat of chats) {
+    const theirs = chat.turns.filter((turn) => turn.role === "user");
+    const last = Math.max(0, ...chat.turns.map((turn) => turn.at));
+    if (theirs.length < 4 || !last) continue;
+    const quietFor = now - last;
+    if (quietFor < 24 * hour || quietFor > 72 * hour) continue;
+    const mine = history.filter((entry) => entry.jid === chat.jid);
+    if (mine.some((entry) => entry.status === "pending" || entry.status === "sending")) continue;
+    const lastSent = Math.max(0, ...mine.map((entry) => entry.sentAt ?? 0));
+    if (lastSent && now - lastSent < 4 * 24 * hour) continue;
+    // Their last message must come after Ava's last check-in: never chase someone who didn't answer.
+    const lastTheirs = Math.max(0, ...theirs.map((turn) => turn.at));
+    if (lastSent && lastTheirs < lastSent) continue;
+    if (mine.some((entry) => entry.topic === QUIET_CHECK_IN_TOPIC && now - entry.createdAt < 4 * 24 * hour)) continue;
+    picked.push({ ownerId: chat.ownerId, jid: chat.jid, topic: QUIET_CHECK_IN_TOPIC });
+  }
+  return picked;
+}

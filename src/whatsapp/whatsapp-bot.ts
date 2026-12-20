@@ -1585,6 +1585,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   let initialUnattendedRecoveryTimer: NodeJS.Timeout | undefined;
   let proactiveBusy = false;
   let lastStatusLookAt = 0;
+  let lastQuietLookAt = 0;
   const followUpsEnabled = process.env.WHATSAPP_FOLLOWUPS?.trim() !== "off";
   const statusPostsEnabled = process.env.WHATSAPP_STATUS_POSTS?.trim() !== "off";
   // One-off announcement (WHATSAPP_BROADCAST=<id>), sent once per chat Ava has talked to.
@@ -1629,6 +1630,15 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     if (proactiveBusy || stopping || status.state !== "connected") return;
     proactiveBusy = true;
     try {
+      // Every few hours: plan a check-in for people who went quiet a day or two after a real chat.
+      if (followUpsEnabled && sessionStore && Date.now() - lastQuietLookAt > 3 * 60 * 60_000) {
+        lastQuietLookAt = Date.now();
+        const candidates = [...new Set(candidateChatIds(await sessionStore.keysWithPrefix("session-").catch(() => [] as string[])))].filter((id) => !isGroupJid(id));
+        const planned = candidates.length
+          ? await callServiceApi<{ planned: number }>(apiUrl, apiToken, "/api/whatsapp/followups/quiet", { jids: candidates.slice(0, 5_000) }, 60_000).catch(() => null)
+          : null;
+        if (planned?.planned) console.info(`Planned ${planned.planned} check-in(s) for chats that went quiet.`);
+      }
       if (followUpsEnabled) {
         const due = await callServiceApi<{ items: Array<{ id: string; jid: string; isGroup: boolean; messages: string[] }> }>(
           apiUrl, apiToken, "/api/whatsapp/followups/due", { limit: 5 }, 90_000,

@@ -151,3 +151,24 @@ test("group reply loop protection lets active chats continue and resets by time 
   assert.equal(shouldStop("other-group", "person-a", 12_001), false);
   assert.equal(shouldStop("group", "person-a", 200_001), false);
 });
+
+test("checks in on quiet chats once, and never chases someone who ignored the last check-in", async () => {
+  const { pickQuietCheckIns } = await import("./proactive");
+  const now = Date.parse("2026-12-20T12:00:00Z");
+  const hour = 3_600_000;
+  const talk = (lastAt: number, count = 5) => Array.from({ length: count }, (_, index) => ({ role: index % 2 ? "assistant" : "user", at: lastAt - index * 60_000 }))
+    .concat(Array.from({ length: count }, (_, index) => ({ role: "user", at: lastAt - (index + 10) * 60_000 })));
+  const chat = (jid: string, lastAt: number, count?: number) => ({ ownerId: jid, jid, turns: talk(lastAt, count) });
+  const picked = pickQuietCheckIns([
+    chat("quiet-2-days", now - 40 * hour),
+    chat("active-today", now - 2 * hour),
+    chat("gone-a-week", now - 7 * 24 * hour),
+    { ownerId: "one-hi", jid: "one-hi", turns: [{ role: "user", at: now - 30 * hour }, { role: "assistant", at: now - 30 * hour }] },
+    chat("ignored-last-check-in", now - 40 * hour),
+    chat("already-planned", now - 40 * hour),
+  ], [
+    { jid: "ignored-last-check-in", status: "sent", topic: "bank visit", sentAt: now - 30 * hour, createdAt: now - 31 * hour },
+    { jid: "already-planned", status: "pending", topic: "interview", sentAt: null, createdAt: now - hour },
+  ], now);
+  assert.deepEqual(picked.map((entry) => entry.jid), ["quiet-2-days"]);
+});
