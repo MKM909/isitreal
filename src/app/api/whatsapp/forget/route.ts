@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { HttpBodyError, readJsonLimited } from "@/lib/http-body";
 import { isValidServiceBearer, serviceApiError } from "@/lib/service-bearer";
+import { ProactiveStore } from "@/memory/proactive-store";
 import { WhatsAppChatMemory } from "@/memory/whatsapp-memory";
 
 const requestSchema = z.object({ chatId: z.string().trim().min(3).max(200) }).strict();
@@ -21,9 +22,16 @@ export async function POST(request: Request): Promise<Response> {
   if (!parsed.success) return serviceApiError("VALIDATION_ERROR", "Send chatId.", 422);
   try {
     const memory = await WhatsAppChatMemory.open(parsed.data.chatId);
+    // Remove external assets and scheduled messaging before deleting the identity. If cleanup
+    // fails, keep the identity so the user can retry instead of leaving private files orphaned.
+    const proactive = new ProactiveStore();
+    await proactive.deleteAllFiles(memory.userId);
+    await proactive.cancelFollowUps(parsed.data.chatId);
+    await proactive.removeAudience(parsed.data.chatId);
     await memory.forget();
     return Response.json({ forgotten: true }, { headers: { "cache-control": "no-store" } });
-  } catch {
+  } catch (error) {
+    console.error("WhatsApp memory deletion failed:", error instanceof Error ? error.message.slice(0, 200) : "unknown");
     return serviceApiError("FORGET_FAILED", "The WhatsApp memory could not be deleted.", 502);
   }
 }

@@ -9,7 +9,7 @@ import { HttpBodyError, readJsonLimited } from "@/lib/http-body";
 import { isValidServiceBearer, serviceApiError } from "@/lib/service-bearer";
 import { WhatsAppChatMemory } from "@/memory/whatsapp-memory";
 import { styleGuidanceFor } from "@/style/style-store";
-import { ensureEnglish } from "@/whatsapp/conversation";
+import { describeSettings, ensureEnglish } from "@/whatsapp/conversation";
 
 const requestSchema = z.object({
   chatId: z.string().trim().min(3).max(200),
@@ -52,6 +52,7 @@ export async function POST(request: Request): Promise<Response> {
         region: memory.account?.region || "Nigeria",
         language: memory.account?.language,
         style: style?.profile,
+        settings: describeSettings(context.profile),
         conversation: context.turns.slice(-6).map((turn) => `${turn.role === "user" ? "User" : "You"}: ${turn.text}`).join("\n"),
       },
       request.signal,

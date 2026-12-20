@@ -20,6 +20,8 @@ export interface LinkedAccount {
   region: string;
   explanationDetail: string;
   topics: string[];
+  communityOptIn: boolean;
+  alerts: { highRiskFindings: boolean; reportedInteractions: boolean };
 }
 
 export function linkCodeHash(code: string): string {
@@ -119,6 +121,8 @@ export class WhatsAppChatMemory {
         region: this.account.region,
         detail: this.account.explanationDetail,
         topics: this.account.topics,
+        communityOptIn: this.account.communityOptIn,
+        alerts: this.account.alerts,
       } : undefined,
       groupNotes: (groupNotes.data ?? []).reverse().map((row) => `[${String(row.created_at).slice(0, 16).replace("T", " ")}] ${String(row.content)}`),
       facts: (factsResult.data ?? []).map((row) => String(row.content)),
@@ -259,7 +263,7 @@ async function loadLinkedAccount(db: AdminClient, chatUserId: string): Promise<L
   if (error || !identity?.linked_user_id) return null; // no link, or the link migration isn't applied yet
   const accountId = String(identity.linked_user_id);
   const [{ data: profile }, { data: user }] = await Promise.all([
-    db.from("profiles").select("display_name,language,region,explanation_detail,topics").eq("id", accountId).maybeSingle(),
+    db.from("profiles").select("display_name,language,region,explanation_detail,topics,community_opt_in,alert_preferences").eq("id", accountId).maybeSingle(),
     db.auth.admin.getUserById(accountId),
   ]);
   return {
@@ -269,6 +273,11 @@ async function loadLinkedAccount(db: AdminClient, chatUserId: string): Promise<L
     language: String(profile?.language ?? "English"),
     region: String(profile?.region ?? "Nigeria"),
     explanationDetail: String(profile?.explanation_detail ?? ""),
-    topics: Array.isArray(profile?.topics) ? (profile!.topics as string[]).slice(0, 8) : [],
+    topics: Array.isArray(profile?.topics) ? (profile!.topics as string[]).slice(0, 12) : [],
+    communityOptIn: profile?.community_opt_in === true,
+    alerts: {
+      highRiskFindings: (profile?.alert_preferences as Record<string, unknown> | null)?.highRiskFindings === true,
+      reportedInteractions: (profile?.alert_preferences as Record<string, unknown> | null)?.reportedInteractions === true,
+    },
   };
 }

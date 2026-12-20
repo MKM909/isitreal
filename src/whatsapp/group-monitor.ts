@@ -152,6 +152,9 @@ export interface MessageContext {
   /** Author of the message being replied to, if this is a reply. */
   quotedAuthor?: string;
   quotedMessage?: unknown;
+  /** Where the quoted message lives ("status@broadcast" for a reply to a Status post). */
+  quotedRemoteJid?: string;
+  quotedId?: string;
 }
 
 /** Finds WhatsApp's contextInfo (mentions, quoted reply) inside any message wrapper. */
@@ -164,12 +167,14 @@ export function getMessageContext(content: unknown, depth = 0): MessageContext {
       mentionedJids: Array.isArray(info.mentionedJid) ? info.mentionedJid.filter((jid): jid is string => typeof jid === "string") : [],
       quotedAuthor: typeof info.participant === "string" ? info.participant : undefined,
       quotedMessage: info.quotedMessage ?? undefined,
+      quotedRemoteJid: typeof info.remoteJid === "string" ? info.remoteJid : undefined,
+      quotedId: typeof info.stanzaId === "string" ? info.stanzaId : undefined,
     };
   }
   for (const value of Object.values(record)) {
     if (value && typeof value === "object") {
       const found = getMessageContext(value, depth + 1);
-      if (found.mentionedJids.length || found.quotedAuthor || found.quotedMessage) return found;
+      if (found.mentionedJids.length || found.quotedAuthor || found.quotedMessage || found.quotedRemoteJid || found.quotedId) return found;
     }
   }
   return { mentionedJids: [] };

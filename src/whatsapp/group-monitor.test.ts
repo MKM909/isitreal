@@ -81,6 +81,9 @@ test("detects @mentions of the bot and replies to its messages inside wrappers",
   assert.ok(isBotAddressed(mentioned, bot));
   const reply = getMessageContext({ extendedTextMessage: { text: "why?", contextInfo: { participant: "2349135118669@s.whatsapp.net", quotedMessage: { conversation: "That link is risky." } } } });
   assert.ok(isBotAddressed(reply, bot));
+  const statusReply = getMessageContext({ extendedTextMessage: { text: "what was that?", contextInfo: { remoteJid: "status@broadcast", stanzaId: "status-123" } } });
+  assert.equal(statusReply.quotedRemoteJid, "status@broadcast");
+  assert.equal(statusReply.quotedId, "status-123");
   const other = getMessageContext({ extendedTextMessage: { text: "@555555555 hi", contextInfo: { mentionedJid: ["555555555@s.whatsapp.net"] } } });
   assert.ok(!isBotAddressed(other, bot));
   assert.ok(!isBotAddressed(getMessageContext({ conversation: "plain" }), bot));

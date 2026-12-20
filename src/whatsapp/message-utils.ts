@@ -26,6 +26,37 @@ export function parseWhatsAppMessageContent(input: unknown): ParsedWhatsAppMessa
   return { text: null, isImage: Boolean(content.imageMessage) };
 }
 
+/** A photo, file, video or audio clip in the message (inside any wrapper) that could be saved, or null. */
+export function findMediaMessage(input: unknown): { kind: "image" | "document" | "video" | "audio"; mimeType: string; fileName?: string; caption?: string; voiceNote: boolean } | null {
+  let content = asRecord(input);
+  for (let depth = 0; depth < 5; depth += 1) {
+    const entries: Array<["image" | "document" | "video" | "audio", unknown]> = [
+      ["image", content.imageMessage], ["document", content.documentMessage], ["video", content.videoMessage], ["audio", content.audioMessage],
+    ];
+    for (const [kind, value] of entries) {
+      if (!value || typeof value !== "object") continue;
+      const media = asRecord(value);
+      const fallback = { image: "image/jpeg", document: "application/octet-stream", video: "video/mp4", audio: "audio/ogg" }[kind];
+      return {
+        kind,
+        mimeType: typeof media.mimetype === "string" && /^[\w.+-]+\/[\w.+-]+/.test(media.mimetype) ? media.mimetype.split(";")[0]!.trim() : fallback,
+        fileName: typeof media.fileName === "string" ? media.fileName.slice(0, 200) : undefined,
+        caption: typeof media.caption === "string" && media.caption.trim() ? media.caption.trim().slice(0, 1_000) : undefined,
+        voiceNote: kind === "audio" && media.ptt === true,
+      };
+    }
+    const wrapped = [content.ephemeralMessage, content.viewOnceMessage, content.viewOnceMessageV2, content.viewOnceMessageV2Extension, content.documentWithCaptionMessage]
+      .map((value) => asRecord(value).message)
+      .find((value) => value && typeof value === "object");
+    if (!wrapped) return null;
+    content = asRecord(wrapped);
+  }
+  return null;
+}
+
+/** "save this", "keep it for me", "store this picture": a caption or message asking to keep a file. */
+export const SAVE_REQUEST = /\b(?:save|keep|store|hold)\b.{0,40}\b(?:this|it|that|for me|pic|picture|photo|file|doc|document|video)\b|^\s*(?:save|keep|store)\b/i;
+
 /** A voice note or audio file in the message (inside any wrapper), or null. */
 export function findAudioMessage(input: unknown): { mimeType: string; seconds: number; voiceNote: boolean } | null {
   let content = asRecord(input);

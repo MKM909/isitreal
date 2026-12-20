@@ -26,7 +26,7 @@ const LOW_VALUE_HOSTS = /(?:^|\.)(?:news\.google\.com|youtube\.com|tiktok\.com|f
 export async function researchQuestion(
   dependencies: ResearchDependencies,
   question: string,
-  context: { region?: string; language?: string; style?: string; conversation?: string } = {},
+  context: { region?: string; language?: string; style?: string; conversation?: string; settings?: string } = {},
   signal?: AbortSignal,
 ): Promise<ResearchResult> {
   const deadline = AbortSignal.timeout(BUDGET.totalMs);
@@ -80,7 +80,8 @@ export async function researchQuestion(
     purpose: "research_answer",
     systemPrompt: [
       `You looked something up on the web for a WhatsApp user in ${context.region || "Nigeria"} (today is ${today}). Answer from the search results below ONLY.`,
-      "Text like a real person on WhatsApp: plain words, short, no headings, no jargon, no customer-service phrases. Always write casual, normal English, never Pidgin, even if the user wrote in Pidgin.",
+      "Text like a real person on WhatsApp: plain words, short, no headings, no jargon, no customer-service phrases. Write casual, normal English, never Pidgin, even if the user wrote in Pidgin, unless their dashboard settings below choose Pidgin.",
+      context.settings ? `${context.settings}\nThese settings win over the other rules here (length, language).` : "",
       "Never mention how the search went (pages blocked, results, snippets, loading); just say what you found or that you couldn't confirm it. Search snippets count as evidence too.",
       "Lead with the direct answer. Add only the 1-3 most useful details. If results disagree or are thin, say so plainly; never invent facts.",
       "If it involves money, accounts or links, add one line of practical caution only if it actually matters.",

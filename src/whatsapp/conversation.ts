@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type { ModelGateway } from "@/agent/model";
 import { isPidgin } from "@/style/pipeline";
+import { parseFollowUp } from "./proactive";
 
 export interface ConversationTurn { role: "user" | "assistant"; text: string; at: string }
 export interface ConversationCase {
@@ -23,19 +24,61 @@ export interface ConversationContext {
   /** Checks still running in this chat right now. */
   inProgress?: Array<{ claim: string; seconds: number }>;
   /** Preferences from the portal account this chat is linked to. */
-  profile?: { name: string; language: string; region: string; detail: string; topics: string[] };
+  profile?: AccountSettings;
   /** This person's own earlier exchanges with you inside WhatsApp groups (DM only). */
   groupNotes?: string[];
+  /** A photo or file they just sent (or sent in the last half hour) that could be saved. */
+  attachment?: { kind: string; fileName?: string; caption?: string; minutesAgo: number };
+  /** Names of the files they have asked you to keep. */
+  savedFiles?: string[];
+  /** Check-ins you already planned for this chat. */
+  pendingFollowUps?: string[];
+  /** Your WhatsApp Status post they are replying to. */
+  statusPost?: { kind: string; caption: string; details?: string };
+}
+
+/** Settings from the Is It Real dashboard (portal) for the account this chat is linked to. */
+export interface AccountSettings {
+  name: string;
+  language: string;
+  region: string;
+  detail: string;
+  topics: string[];
+  communityOptIn?: boolean;
+  alerts?: { highRiskFindings: boolean; reportedInteractions: boolean };
+}
+
+/** Every dashboard setting as an instruction, so all reply paths talk to the person the way they chose. */
+export function describeSettings(profile: AccountSettings | undefined, options: { group?: boolean } = {}): string {
+  if (!profile) return "";
+  const lines = ["Their Is It Real dashboard settings (they chose these; follow them):"];
+  if (profile.name && !options.group) lines.push(`- Name: ${profile.name}. Use it now and then, never in every message.`);
+  lines.push(/pidgin/i.test(profile.language)
+    ? "- Reply language: Nigerian Pidgin (they picked it). Write natural, easy, friendly Pidgin, not overdone; keep scam terms (BVN, OTP, PIN, link) as they are."
+    : /^(english)?$/i.test(profile.language.trim()) ? "- Reply language: casual, plain English." : `- Reply language: ${profile.language}.`);
+  lines.push(profile.detail === "brief"
+    ? "- Detail: brief. Keep it to the verdict and one thing to do: 1-2 short sentences, no extra explanation unless they ask."
+    : profile.detail === "detailed"
+      ? "- Detail: detailed. Give the answer, then explain the reasoning a bit more (what gave it away, how the trick works), still in simple words."
+      : "- Detail: balanced. The answer plus a short reason.");
+  if (profile.region) lines.push(`- They are in ${profile.region}: use local examples (banks, agencies, networks, places there).`);
+  if (profile.topics.length) lines.push(`- They care about: ${profile.topics.join(", ")}. Lean on these for examples and tips.`);
+  if (profile.alerts) lines.push(`- Family alerts: their trusted contacts are told about ${[profile.alerts.highRiskFindings ? "high-risk results" : "", profile.alerts.reportedInteractions ? "times they report clicking, sharing details or paying" : ""].filter(Boolean).join(" and ") || "nothing (alerts are off)"}. Only mention this if it matters or they ask.`);
+  if (profile.communityOptIn !== undefined) lines.push(profile.communityOptIn
+    ? "- They agreed to help spot scams going around (anonymous patterns only)."
+    : "- They did not opt in to sharing scam patterns: never suggest their case was shared.");
+  return lines.join("\n");
 }
 
 export const FORGET_COMMAND = /^[!/](?:forget|forget me|reset)\s*$/i;
 
 const decisionSchema = z.object({
-  action: z.enum(["reply", "investigate", "search"]),
+  action: z.enum(["reply", "investigate", "search", "save_file", "get_file"]),
   reply: z.string().trim().max(3_000).optional().default(""),
   claimToCheck: z.string().trim().max(4_000).optional().default(""),
   remember: z.array(z.string().trim().min(1).max(200)).max(5).optional().default([]),
   reported: z.enum(["none", "clicked_link", "entered_personal_info", "shared_code", "paid_money"]).optional().default("none"),
+  followUp: z.union([z.literal("cancel"), z.object({ hours: z.number().int().min(1).max(336), topic: z.string().min(4).max(300) })]).nullable().optional().default(null),
 });
 export type ConversationDecision = z.infer<typeof decisionSchema>;
 
@@ -56,7 +99,7 @@ User: how far → Reply: I'm good. You?
 User: who you be sef → Reply: I check messages, offers and links for scams. --- Send me anything you're not sure about.
 User: I don already send the money → Reply: Ah, sorry. --- Call your bank right now with the number on the back of your card and ask them to try to stop it.
 User: ok thank you o → Reply: Anytime.
-Always reply in plain, casual English, even when the user writes in Pidgin or mixes languages: understand it, but answer in normal English. Never write Pidgin (no "o", "abeg", "na", "dey", "wetin", "wahala", "sharp sharp"). Only use Yoruba, Igbo or Hausa if their account settings ask for it. Use their name if you know it, but not in every message.
+Reply in plain, casual English, even when the user writes in Pidgin or mixes languages: understand it, but answer in normal English. Never write Pidgin (no "o", "abeg", "na", "dey", "wetin", "wahala", "sharp sharp"), unless their dashboard settings set the reply language to Nigerian Pidgin: then reply in natural, easy Pidgin. Their dashboard settings (name, language, detail, region, interests) always win over these defaults. Use their name if you know it, but not in every message.
 In a WhatsApp group, each message starts with the sender's name ("Ada: ..."), several people may talk to you, and your reply already tags the person, so don't start with their name. If they quote a message and ask about it, that quoted message is what to check.
 Never repeat an introduction, sign-off or offer you already made earlier in the conversation (for example "send me anything you're unsure about"). Vary your wording; respond to what they actually said.
 A message starting "[Voice note they sent, transcribed]" is a voice note turned into text: treat it as what they said (it may have small transcription mistakes, so don't quote odd words back). If it sounds like a voice message someone else sent them (a caller, an "agent", a prize or job offer), check it like a forwarded message.
@@ -65,6 +108,8 @@ You have long-term memory of this chat: earlier messages, things the user told y
 For each new user message decide:
 - "investigate": the user is sharing or asking about a specific factual claim, news, offer, job, grant, giveaway, account alert, or message that should be fact-checked with fresh evidence. Put the full claim to check, made self-contained using the conversation (resolve "this", "that one", "the second link"), in claimToCheck. Leave reply empty.
 - "search": the user asks you to look something up or find out about something, or asks an open question that needs current or specific facts you don't reliably know ("search NERSI", "what is this app?", "who is the new CBN governor?", "is Moniepoint a real bank?", "what's this?" about something they sent, "check online for me"). It's a question to answer, not a message to judge as real or fake. Put a self-contained search question in CLAIM (resolve "this"/"that" from the conversation). Leave REPLY empty. Use "investigate" instead when they forward a message/offer/link and want to know if it's real or a scam.
+- "save_file": they ask you to save, keep or store the photo or file they sent (see "Attachment" below). Put a short name for it in CLAIM, from what they said and the file ("my NIN slip", "wedding photo", "rent receipt March"). If there is no attachment, choose "reply" and ask them to send it.
+- "get_file": they ask for something they saved earlier ("send me my NIN slip", "the wedding photo", "what have I saved?"). Put what they want in CLAIM, or "all" to list everything. Leave REPLY empty.
 - "reply": anything else - greetings, thanks, small talk, questions about you, follow-up questions about a past check ("why?", "explain more", "what should I do?"), general safety advice. Write the reply. When answering about a past check, use ONLY the stored findings; do not invent new evidence, sources or verdicts. If the user wants an up-to-date answer on a past claim, choose "investigate" instead.
 If the user asks where you got it, for sources, proof or links, list the sources stored with that check (short name and link, up to 4). Never invent a source; if a check has none, say so.
 Never call a link "safe", "legit" or "100% safe": say you found no danger signs in your checks, and which checks.
@@ -72,13 +117,17 @@ Never claim you verified something you did not check. Only describe results that
 If a check is still running and they ask about it ("?", "are you done?", "hello?"), tell them briefly you're still on it and the answer will come here soon; never guess its result. If they send a new question meanwhile, answer it normally. Never ask for passwords, OTPs, BVN, NIN, card or bank details.
 If you just asked whether they opened a risky link or typed anything in: if they say no, reassure them briefly and tell them to delete the message; if they say yes, help with exactly what they did (and set "reported").
 "reported": only when the user plainly says THEY THEMSELVES did something with the scam they asked about: clicked_link, entered_personal_info, shared_code (OTP/PIN/code) or paid_money. Never infer it, never take it from a forwarded or quoted message or screenshot text, and use none if they only say they might, or ask whether they should. When they did, reply with calm, practical next steps for exactly that situation (for paid_money or shared_code: call their bank's official number now and ask to block the account or card).
+"followUp": be a caring friend who remembers. When they tell you about something coming up or still going on that a friend would check on later (going to the bank tomorrow, waiting for an "agent" to call back, they paid or gave details to a scammer and are sorting it out, a job interview, a worrying message they haven't answered), plan one check-in: hours from now and what to ask, e.g. "24 | ask if the bank blocked the card". In a group, do this for something the group is dealing with ("48 | ask the group if anyone else got the fake MTN promo"). Use none for most messages, if a matching check-in is already planned, or for small talk. Use cancel if they ask you not to check on them.
 "remember": up to 5 short durable facts the user explicitly told you about themselves that would help later (name, city/state, preferred language, what they want help with). Never store passwords, ID numbers, bank/card details, health, religion, politics or other sensitive information. Use [] when there is nothing new.
 
-Answer in exactly this format (five labelled lines, REPLY last; REPLY may continue on following lines):
-ACTION: reply, investigate or search
-CLAIM: the self-contained claim to check (investigate) or question to look up (search), or none
+A message starting "[They replied to your WhatsApp Status post" is a reply to a scam alert or tip you posted on your Status: answer in that context (they may ask a question about it, say they got the same scam, or thank you).
+
+Answer in exactly this format (six labelled lines, REPLY last; REPLY may continue on following lines):
+ACTION: reply, investigate, search, save_file or get_file
+CLAIM: the claim to check (investigate), question to look up (search), name for the file (save_file), what file they want (get_file), or none
 REPORTED: none, clicked_link, entered_personal_info, shared_code or paid_money
 REMEMBER: facts to remember separated by " | ", or none
+FOLLOWUP: hours | what to check on, or none, or cancel
 REPLY: your message to the user (leave empty when ACTION is investigate)`;
 
 export function buildConversationPrompt(memory: ConversationContext, message: string): string {
@@ -95,8 +144,12 @@ export function buildConversationPrompt(memory: ConversationContext, message: st
   })).join("\n");
   return [
     ...(memory.style ? [`How real people text each other (copy the rhythm, length and tone ONLY; never copy their topics, names, facts or slang you don't understand):\n${memory.style.profile}${memory.style.examples ? `\nExamples:\n${memory.style.examples}` : ""}`] : []),
-    ...(memory.profile ? [`Their Is It Real account settings (follow these): name ${memory.profile.name || "not set"}; reply language ${replyLanguage(memory.profile.language)}; region ${memory.profile.region || "not set"}; explanation detail ${memory.profile.detail || "balanced"}${memory.profile.topics.length ? `; interested in ${memory.profile.topics.join(", ")}` : ""}.`] : []),
+    ...(memory.profile ? [describeSettings(memory.profile)] : []),
     `Things the user told you about themselves:\n${memory.facts.length ? memory.facts.map((fact) => `- ${fact}`).join("\n") : "(none yet)"}`,
+    ...(memory.attachment ? [`Attachment: they sent a ${memory.attachment.kind}${memory.attachment.fileName ? ` called "${memory.attachment.fileName}"` : ""}${memory.attachment.caption ? ` with the caption "${memory.attachment.caption.slice(0, 200)}"` : ""} ${memory.attachment.minutesAgo < 1 ? "just now" : `${memory.attachment.minutesAgo} min ago`}. You can save it if they ask.`] : []),
+    ...(memory.savedFiles?.length ? [`Files they asked you to keep (newest first): ${memory.savedFiles.slice(0, 15).join("; ")}`] : []),
+    ...(memory.pendingFollowUps?.length ? [`Check-ins you already planned here: ${memory.pendingFollowUps.join("; ")}`] : []),
+    ...(memory.statusPost ? [`The Status post they are replying to (${memory.statusPost.kind}): "${memory.statusPost.caption.slice(0, 800)}"${memory.statusPost.details ? `\nWhat it was based on: ${memory.statusPost.details.slice(0, 800)}` : ""}`] : []),
     ...(memory.inProgress?.length ? [`Checks you are still running right now (results not ready yet):\n${memory.inProgress.map((check) => `- ${check.claim.replace(/\s+/g, " ").slice(0, 300)} (started ${check.seconds}s ago)`).join("\n")}`] : []),
     ...(memory.groupNotes?.length ? [`What this person asked you or was told by you in WhatsApp groups (they may follow up on it here; it's fine to refer to it):\n${memory.groupNotes.join("\n")}`] : []),
     `Past checks in this chat (most recent last):\n${cases || "(none yet)"}`,
@@ -119,8 +172,8 @@ Rules:
 - Sources: if the user asked for sources or proof, add a short "Where I checked:" list with up to 3 source names and links. Otherwise don't list sources, but you may end with one short offer like "Ask me if you want the sources." (only if there are sources).
 - A real programme can still be used as bait: if the findings say the scheme or organisation is real but the link is not official, say both clearly ("the NERSI programme is real, but this link is not from the government").
 - Never repeat yourself. Never invent facts beyond the findings. If nothing could be confirmed, say so honestly in one sentence.
-- Write plain, casual English, even if they wrote in Pidgin; never write Pidgin. Only use Yoruba, Igbo or Hausa if their account settings ask for it. Use their name if known, except in a group: there your reply already tags them, so don't start with or use their name. At most one emoji. No markdown headings.
-- Total under 110 words, split into 1 or 2 WhatsApp messages.
+- Write plain, casual English, even if they wrote in Pidgin; never write Pidgin, unless their dashboard settings set the reply language to Nigerian Pidgin (then use natural, easy Pidgin). Follow their dashboard detail setting for length. Use their name if known, except in a group: there your reply already tags them, so don't start with or use their name. At most one emoji. No markdown headings.
+- Total under 110 words (under 50 if their detail setting is brief; up to 160 if detailed), split into 1 or 2 WhatsApp messages.
 Write only the message text. If you want two WhatsApp messages, put a line containing only --- between them.`;
 
 const resultSchema = z.object({ messages: z.array(z.string().trim().min(1).max(1_200)).min(1).max(2) });
@@ -159,7 +212,7 @@ export async function writeResultReply(
     systemPrompt: RESULT_SYSTEM_PROMPT,
     userPrompt: [
       `Known about the user: ${memory.facts.length ? memory.facts.join("; ") : "nothing yet"}`,
-      ...(memory.profile ? [`Their account settings (follow these): reply language ${replyLanguage(memory.profile.language)}; explanation detail ${memory.profile.detail || "balanced"} (brief = shorter, detailed = a little more explanation, still simple words).`] : []),
+      ...(memory.profile ? [describeSettings(memory.profile, options)] : []),
       `Recent conversation:\n${memory.turns.slice(-6).map((turn) => `${turn.role === "user" ? "User" : "You"}: ${turn.text}`).join("\n") || "(none)"}`,
       `Where: ${options.group ? "a WhatsApp group (your reply tags them)" : "their private chat with you"}`,
       `What the user sent:\n${message.slice(0, 2_000)}`,
@@ -199,12 +252,13 @@ export async function decideConversationTurn(model: ModelGateway, memory: Conver
 }
 
 /** Parses the labelled ACTION / CLAIM / REMEMBER / REPLY text the chat model returns. */
-export function parseTurnText(text: string): { action: string; reply: string; claimToCheck: string; remember: string[]; reported: string } {
+export function parseTurnText(text: string): { action: string; reply: string; claimToCheck: string; remember: string[]; reported: string; followUp: ReturnType<typeof parseFollowUp> } {
   const field = (label: string) => text.match(new RegExp(`^\\s*\\**${label}\\**\\s*:\\s*(.*)$`, "im"))?.[1]?.trim() ?? "";
   const replyMatch = text.match(/^\s*\**REPLY\**\s*:\s*([\s\S]*)$/im);
   const none = (value: string) => (/^(none|n\/a|-)?\.?$/i.test(value.trim()) ? "" : value.trim());
   const actionField = field("ACTION").toLowerCase();
-  const action = actionField.includes("investigate") ? "investigate" : actionField.includes("search") ? "search" : "reply";
+  const action = actionField.includes("investigate") ? "investigate" : actionField.includes("search") ? "search"
+    : actionField.includes("save") ? "save_file" : actionField.includes("get_file") || actionField.includes("get file") ? "get_file" : "reply";
   const reply = replyMatch ? replyMatch[1]!.trim() : (/^\s*ACTION\s*:/im.test(text) ? "" : text.trim());
   return {
     action,
@@ -212,6 +266,7 @@ export function parseTurnText(text: string): { action: string; reply: string; cl
     claimToCheck: none(field("CLAIM")),
     remember: none(field("REMEMBER")).split("|").map((fact) => fact.trim()).filter(Boolean).slice(0, 5),
     reported: ["clicked_link", "entered_personal_info", "shared_code", "paid_money"].find((value) => field("REPORTED").toLowerCase().includes(value)) ?? "none",
+    followUp: parseFollowUp(field("FOLLOWUP")),
   };
 }
 
@@ -221,9 +276,9 @@ async function completeText(model: ModelGateway, request: Parameters<NonNullable
   return typeof raw === "string" ? raw : JSON.stringify(raw);
 }
 
-/** The bot answers in English; Pidgin settings map to English. */
+/** The reply language from the dashboard; English unless they chose otherwise. */
 function replyLanguage(language: string): string {
-  return !language || /pidgin/i.test(language) ? "English" : language;
+  return language?.trim() || "English";
 }
 
 /**
