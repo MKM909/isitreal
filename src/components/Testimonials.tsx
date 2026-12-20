@@ -20,33 +20,38 @@ interface Story {
 }
 
 /*
- * PLACEHOLDER STORIES. These are illustrative examples, not real users.
- * Replace them with real quotes (with permission) and then remove the
- * "Example stories" line under the heading.
+ * PLACEHOLDER STORIES. These are illustrative examples, not real users;
+ * the Unsplash portraits are stock images and do not depict the people named.
+ * Replace the stories and portraits with real customer material (with
+ * permission) before removing the "Example stories" line under the heading.
  */
 const STORIES: Story[] = [
   {
     quote: "My aunty forwarded the ₦50,000 FG grant link to the whole family group. Ava said it was fake before anyone clicked. She’s been asking Ava first ever since.",
     name: "Tolu, Lagos",
     platform: "whatsapp",
+    photo: "/testimonials/tolu.jpg",
     tint: "from-[#d8e4f2] to-[#bfd2e8]",
   },
   {
     quote: "A ‘recruiter’ wanted a ₦15,000 processing fee for an oil company job. Ava showed me the company’s own warning about that exact scam.",
     name: "Chidi, Port Harcourt",
     platform: "x",
+    photo: "/testimonials/chidi.jpg",
     tint: "from-[#e4dcf0] to-[#cbbfe2]",
   },
   {
     quote: "I nearly typed my OTP into a ‘bank verification’ page. Ava flagged the link in seconds and told me what to do next. Calm, clear, no jargon.",
     name: "Aisha, Abuja",
     platform: "instagram",
+    photo: "/testimonials/aisha.jpg",
     tint: "from-[#f2e2d6] to-[#e6c9b4]",
   },
   {
     quote: "My dad believes every health cure he sees on WhatsApp. Now he forwards them to Ava, and it shows him what the doctors actually say.",
     name: "Emeka, Enugu",
     platform: "whatsapp",
+    photo: "/testimonials/emeka.jpg",
     tint: "from-[#d9ecdf] to-[#bcdcc6]",
   },
 ];
