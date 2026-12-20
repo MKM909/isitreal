@@ -395,12 +395,37 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     // Untagged messages meant for her, found with plain text rules (no model, no tokens):
     // her name in any common spelling, or a follow-up from someone she just answered.
     const ownText = parseWhatsAppMessageContent(message.message).text;
+    const senderUser = sender ? bareUserId(sender) : "";
+    if (sender && !offline) {
+      const name = displayNameForModel(message.pushName) || "Someone";
+      const members = groupMembers.get(jid) ?? new Map<string, { name: string; jid: string }>();
+      if (message.pushName) members.set(senderUser, { name, jid: jidNormalizedUser(sender) });
+      if (members.size > 300) members.delete(members.keys().next().value as string);
+      groupMembers.set(jid, members);
+      if (groupMembers.size > 2_000) groupMembers.delete(groupMembers.keys().next().value as string);
+      const media = findMediaMessage(message.message);
+      const shown = ownText ? ownText.slice(0, 240) : media ? `[sent a ${media.kind}]` : "";
+      if (shown) {
+        const thread = [...(groupRecent.get(jid) ?? []), { user: senderUser, name, text: shown, at: Date.now() }].slice(-12);
+        groupRecent.set(jid, thread);
+        if (groupRecent.size > 2_000) groupRecent.delete(groupRecent.keys().next().value as string);
+      }
+      // Their latest photo or file here, so "Ava keep that" can save it (for them, privately).
+      if (media && !media.voiceNote) {
+        recentMedia.set(`${jid}|${senderUser}`, { ...media, message, at: Date.now() });
+        if (recentMedia.size > 500) recentMedia.delete(recentMedia.keys().next().value as string);
+      }
+    }
     const namesHere = groupAvaNames.get(jid) ?? new Set<string>();
     const memberName = avaLikeFirstName(message.pushName);
     if (memberName && !namesHere.has(memberName)) { namesHere.add(memberName); groupAvaNames.set(jid, namesHere); if (groupAvaNames.size > 2_000) groupAvaNames.delete(groupAvaNames.keys().next().value as string); }
     const followKey = sender ? `${jid}|${sender.split("@")[0]!.split(":")[0]}` : "";
     const tagsSomeoneElse = context.mentionedJids.some((mentioned) => !botIds.filter(Boolean).some((id) => mentioned.split("@")[0]!.split(":")[0] === id.split("@")[0]!.split(":")[0]));
-    const followingUp = Boolean(followKey && (groupFollowUps.get(followKey) ?? 0) > Date.now() && !tagsSomeoneElse && !context.quotedMessage && looksLikeFollowUp(ownText));
+    // Mid-conversation with her: their next messages go to her (with the thread) without her name,
+    // and she decides if each one is for her. Outside the window nothing reaches the model.
+    const followingUp = Boolean(followKey && (groupFollowUps.get(followKey) ?? 0) > Date.now()
+      && (ownText?.trim() || parseWhatsAppMessageContent(message.message).isImage)
+      && (!context.quotedMessage || isBotAddressedQuote(context, botIds) || looksLikeFollowUp(ownText)));
     // A mistyped name ("Eav", "avs") gets a quick check, not a full reply: no model, no tokens.
     if (followKey && !tagsSomeoneElse && !offline && namesHere.size === 0 && !mentionsAvaByName(ownText, namesHere) && !isBotAddressed(context, botIds) && mistypesAvaName(ownText)
       && (typoAskedAt.get(followKey) ?? 0) < Date.now() - 30 * 60_000 && (typoAskedAt.get(jid) ?? 0) < Date.now() - 5 * 60_000) {
@@ -412,7 +437,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       return;
     }
     if (isBotAddressed(context, botIds) || mentionsAvaByName(ownText, namesHere) || followingUp) {
-      if (followKey) {
+      // Calling her opens the window; a follow-up she ignores doesn't keep it open (only her replies do).
+      if (followKey && !(followingUp && !isBotAddressed(context, botIds) && !mentionsAvaByName(ownText, namesHere))) {
         groupFollowUps.set(followKey, Date.now() + GROUP_FOLLOW_UP_MS);
         if (groupFollowUps.size > 5_000) groupFollowUps.delete(groupFollowUps.keys().next().value as string);
       }
@@ -424,13 +450,27 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       const quotedAudioInfo = context.quotedMessage ? findAudioMessage(context.quotedMessage) : null;
       const quotedAudio = quotedAudioInfo?.voiceNote ? { key: { ...message.key, id: undefined }, message: context.quotedMessage } as WAMessage : undefined;
       const quotedIsImage = Boolean(context.quotedMessage && parseWhatsAppMessageContent(context.quotedMessage).isImage);
-      const text = quoted && !isBotAddressedQuote(context, botIds)
-        ? `${asked || "Is this real?"}\n\nThe message they are asking about:\n"${quoted.slice(0, 3_000)}"`
-        : asked || (ownIsImage || quotedIsImage ? "" : quotedAudio ? "Is this real?" : "Hi");
+      // People they tag read as names, so "this is who I meant @Tunde" makes sense to her.
+      const members = groupMembers.get(jid);
+      const tagged = context.mentionedJids
+        .filter((mentioned) => !botIds.filter(Boolean).some((id) => bareUserId(mentioned) === bareUserId(id)))
+        .map((mentioned) => ({ name: members?.get(bareUserId(mentioned))?.name ?? "someone in the group", jid: jidNormalizedUser(mentioned), tag: `@${bareUserId(mentioned)}` }));
+      let said = asked;
+      for (const person of tagged) said = said.split(person.tag).join(`@${person.name}`);
+      const taggedNote = tagged.length ? `\n[They tagged: ${tagged.map((person) => person.name).join(", ")} (in this group)]` : "";
+      const windowNote = followingUp && !isBotAddressed(context, botIds) && !mentionsAvaByName(ownText, namesHere)
+        ? "[You're mid-conversation with them in this group and they didn't tag you this time. If this isn't meant for you or about your chat, ignore it.]\n" : "";
+      const body = quoted && !isBotAddressedQuote(context, botIds)
+        ? `${said || "Is this real?"}\n\nThe message they are asking about:\n"${quoted.slice(0, 3_000)}"`
+        : said || (ownIsImage || quotedIsImage ? "" : quotedAudio ? "Is this real?" : "Hi");
+      const text = `${windowNote}${recentThread(jid)}${body}${taggedNote}`.slice(0, 6_000);
+      // Swiping to reply on a photo with "keep this" saves that photo, whoever sent it.
+      const quotedMedia = context.quotedMessage ? findMediaMessage(context.quotedMessage) : null;
+      if (quotedMedia && !quotedMedia.voiceNote && senderUser) recentMedia.set(`${jid}|${senderUser}`, { ...quotedMedia, message: { key: { ...message.key, id: context.quotedId ?? undefined }, message: context.quotedMessage } as WAMessage, at: Date.now() });
       const image = ownIsImage ? message
         : quotedIsImage ? { key: { ...message.key, id: undefined }, message: context.quotedMessage } as WAMessage
         : undefined;
-      void processDirectMessage(socket, jid, message, { sender, name: displayNameForModel(message.pushName), text, image, audio: quotedAudio })
+      void processDirectMessage(socket, jid, message, { sender, name: displayNameForModel(message.pushName), text, image, audio: quotedAudio, tagged: tagged.map(({ name, jid: taggedJid }) => ({ name, jid: taggedJid })) })
         .catch(() => console.warn("A WhatsApp group mention could not be processed."));
       return;
     }
@@ -475,8 +515,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   };
 
   /** Keeps the person's latest photo or file in private storage under the name they gave it. */
-  const saveRecentFile = async (socket: WASocket, jid: string, aliases: string[], label: string, say: (text: string) => Promise<void>, tags: string[] = []): Promise<void> => {
-    const media = recentMedia.get(jid);
+  const saveRecentFile = async (socket: WASocket, jid: string, aliases: string[], label: string, say: (text: string) => Promise<void>, tags: string[] = [], mediaKey = jid): Promise<void> => {
+    const media = recentMedia.get(mediaKey);
     if (!media || Date.now() - media.at > RECENT_MEDIA_MS) {
       await say("Send me the photo or file first, then tell me to keep it.");
       return;
@@ -488,7 +528,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       chatId: jid, aliases, label: label.slice(0, 120), tags, mimeType: media.mimeType, fileName: media.fileName, caption: media.caption, dataBase64: bytes.toString("base64"),
     }, 120_000).catch(() => null);
     if (!saved) { await say("Sorry, I couldn't save it just now. Try again in a minute?"); return; }
-    recentMedia.delete(jid);
+    recentMedia.delete(mediaKey);
     await say(`Kept it as "${saved.label}". Just ask me for it whenever you need it.`);
     console.info(`Saved a WhatsApp ${media.kind} for someone.`);
   };
@@ -523,14 +563,31 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   };
 
   // Messages to someone's saved contact wait for their "yes" (they see the exact text first).
-  type Outbound = { to: string; name: string; text: string; at: number };
+  type Outbound = { to: string; name: string; text: string; at: number; inGroup?: boolean };
   const pendingOutbound = new Map<string, Outbound>();
   // Messaging people who never wrote to Ava is what gets numbers banned: kept rare.
   const outboundPerOwner = new RateLimiter([{ max: 5, windowMs: 24 * 60 * 60_000 }]);
   const outboundOverall = new RateLimiter([{ max: 1, windowMs: 20_000 }, { max: 25, windowMs: 24 * 60 * 60_000 }]);
-  const prepareContactMessage = async (jid: string, aliases: string[], claim: string, senderName: string, say: (text: string) => Promise<void>): Promise<void> => {
+  const prepareContactMessage = async (jid: string, aliases: string[], claim: string, senderName: string, say: (text: string) => Promise<void>, fromGroup?: { group: string; tagged: Array<{ name: string; jid: string }>; key: string }): Promise<void> => {
     const [who = "", body = ""] = claim.split(/\s*=>\s*/, 2);
     if (!body.trim()) { await say("What would you like me to tell them?"); return; }
+    if (fromGroup) {
+      // From a group: someone they tagged, or someone who has been talking in this group.
+      const wanted = who.toLowerCase().replace(/^@/, "").trim();
+      const members = [...(groupMembers.get(fromGroup.group)?.values() ?? [])];
+      const matches = fromGroup.tagged.length === 1 ? fromGroup.tagged
+        : [...fromGroup.tagged, ...members].filter((member, index, all) => all.findIndex((other) => other.jid === member.jid) === index)
+          .filter((member) => wanted && (member.name.toLowerCase() === wanted || member.name.toLowerCase().split(/\s+/).includes(wanted)));
+      if (matches.length > 1) { await say("Which one do you mean? Tag them so I know who 🙏"); return; }
+      if (matches.length === 1) {
+        const target = matches[0]!;
+        const from = senderName.trim() ? senderName.trim().slice(0, 40) : "someone in your group";
+        const text = `Hi ${target.name.split(/\s+/)[0]}, it's Ava (an assistant on WhatsApp) with a message from ${from}:\n\n${body.trim().slice(0, 1_000)}`;
+        pendingOutbound.set(fromGroup.key, { to: target.jid, name: target.name, text, at: Date.now(), inGroup: true });
+        await say(`I'll DM ${target.name} this:\n\n"${text}"\n\nReply *yes* to send it, or tell me what to change.`);
+        return;
+      }
+    }
     const found = await callServiceApi<{ contacts: Array<{ name: string; phone: string }> }>(apiUrl, apiToken, "/api/whatsapp/contacts", { op: "find", chatId: jid, aliases, query: who.slice(0, 120) }).catch(() => null);
     if (!found) { await say("Sorry, I can't reach your contacts right now. Try again in a minute?"); return; }
     if (found.contacts.length === 0) { await say(`I don't have ${who || "that person"} in your saved contacts yet. Share their contact card with me first (tap 📎 → Contact).`); return; }
@@ -544,7 +601,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   };
   const deliverToContact = async (socket: WASocket, jid: string, aliases: string[], outbound: Outbound, say: (text: string) => Promise<void>): Promise<void> => {
     if (!outboundPerOwner.take(jid) || !outboundOverall.take("all")) { await say("I've sent quite a few messages for people today, so I'm holding this one. Try again tomorrow 🙏"); return; }
-    const exists = await activeSocket?.onWhatsApp(outbound.to).catch(() => undefined);
+    // Someone from a group is on WhatsApp already; a saved number is checked first.
+    const exists = outbound.inGroup ? [{ exists: true, jid: outbound.to }] : await activeSocket?.onWhatsApp(outbound.to).catch(() => undefined);
     if (!exists?.[0]?.exists) { await say(`${outbound.name}'s number doesn't seem to be on WhatsApp, so I couldn't send it.`); return; }
     try {
       await sendText(socket, exists[0].jid, outbound.text);
@@ -567,6 +625,14 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   // Group members whose first name is one of Ava's spellings, and who she is mid-conversation with.
   const groupAvaNames = new Map<string, Set<string>>();
   const groupFollowUps = new Map<string, number>();
+  // The last few messages in each group (memory only, never stored), so Ava has the thread when
+  // someone talks to her, and the people seen there, so a tag reads as a name and she can DM them.
+  const groupRecent = new Map<string, Array<{ user: string; name: string; text: string; at: number }>>();
+  const groupMembers = new Map<string, Map<string, { name: string; jid: string }>>();
+  const recentThread = (jid: string): string => {
+    const lines = (groupRecent.get(jid) ?? []).filter((entry) => Date.now() - entry.at < 30 * 60_000).slice(-9, -1);
+    return lines.length ? `[The last messages in the group before this one, oldest first:\n${lines.map((entry) => `${entry.name}: ${entry.text}`).join("\n")}]\n\n` : "";
+  };
   const typoAskedAt = new Map<string, number>();
   const learnedStickers = new Map<string, string | null>();
   const lastStickerImage = new Map<string, string>();
@@ -618,7 +684,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     socket: WASocket,
     jid: string,
     message: WAMessage,
-    group?: { sender?: string; name: string; text: string; image?: WAMessage; audio?: WAMessage },
+    group?: { sender?: string; name: string; text: string; image?: WAMessage; audio?: WAMessage; tagged?: Array<{ name: string; jid: string }> },
   ): Promise<void> => {
     const parsed = group ? { text: group.text, isImage: false } : parseWhatsAppMessageContent(message.message);
     const ownAudio = group ? null : findAudioMessage(message.message);
@@ -631,7 +697,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     const say = (reply: string) => { answered.push(reply); return sayRaw(reply); };
     // In a group the reply quotes their message, which already shows who it's for: no @tag, so people
     // aren't pinged for chatter. (Link warnings, which do concern them, still tag the sender.)
-    const sayRaw = (reply: string) => !group ? sendText(socket, jid, reply) : sendText(socket, jid, reply, message);
+    const sayRaw = (reply: string) => {
+      if (!group) return sendText(socket, jid, reply);
+      // Each reply in a group keeps the conversation with this person open a little longer.
+      if (group.sender) groupFollowUps.set(`${jid}|${bareUserId(group.sender)}`, Date.now() + GROUP_FOLLOW_UP_MS);
+      return sendText(socket, jid, reply, message);
+    };
     const imageSource = group ? group.image : (parsed.isImage ? message : undefined);
     const audioSource = group ? group.audio : (ownAudio?.voiceNote ? message : undefined);
     const ownMedia = group ? null : findMediaMessage(message.message);
@@ -763,9 +834,10 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             return;
           }
           // Waiting for a yes/no on a message to one of their contacts?
-          const outbound = !group ? pendingOutbound.get(jid) : undefined;
+          const outboundKey = group ? `${jid}|${bareUserId(group.sender ?? "")}` : jid;
+          const outbound = pendingOutbound.get(outboundKey);
           if (outbound && text) {
-            pendingOutbound.delete(jid);
+            pendingOutbound.delete(outboundKey);
             if (Date.now() - outbound.at < 15 * 60_000 && /^\s*(yes|yeah|yep|yup|ok(ay)?|sure|send( it)?|go ahead|do it)\b[\s.!👍]*$/i.test(text)) {
               await deliverToContact(socket, jid, aliases, outbound, say);
               return;
@@ -850,7 +922,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           }
           // Long-term memory lives in the Supabase graph store, behind the app's own API.
           let claimToCheck: string;
-          const media = recentMedia.get(jid);
+          const media = recentMedia.get(group ? `${jid}|${bareUserId(group.sender ?? "")}` : jid);
           const attachment = media && Date.now() - media.at < RECENT_MEDIA_MS
             ? { kind: media.kind, fileName: media.fileName, caption: media.caption, minutesAgo: Math.floor((Date.now() - media.at) / 60_000) }
             : undefined;
@@ -904,9 +976,11 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               console.info(sent.length === bubbles.length ? "Sent a conversational WhatsApp reply." : `Cut a reply short (${sent.length}/${bubbles.length}): they sent something new.`);
               return;
             }
-            if (turn.action === "save_file" && !group) {
+            if (turn.action === "save_file") {
               const [label, tags = ""] = (turn.claimToCheck || media?.caption || "file").split(/\s*\|\s*/, 2);
-              await saveRecentFile(socket, jid, aliases, label || "file", say, splitTags(tags));
+              // In a group the file is kept for the person who asked, in their own private files.
+              if (group) { if (speakerIds.length) await saveRecentFile(socket, speakerIds[0]!, speakerIds.slice(1), label || "file", say, splitTags(tags), `${jid}|${bareUserId(group.sender ?? "")}`); }
+              else await saveRecentFile(socket, jid, aliases, label || "file", say, splitTags(tags));
               return;
             }
             if (turn.action === "get_file") {
@@ -918,8 +992,9 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               }
               return;
             }
-            if (turn.action === "message_contact" && !group) {
-              await prepareContactMessage(jid, aliases, turn.claimToCheck, message.pushName ?? "", say);
+            if (turn.action === "message_contact") {
+              if (group) await prepareContactMessage(speakerIds[0] ?? jid, speakerIds.slice(1), turn.claimToCheck, message.pushName ?? "", say, { group: jid, tagged: group.tagged ?? [], key: `${jid}|${bareUserId(group.sender ?? "")}` });
+              else await prepareContactMessage(jid, aliases, turn.claimToCheck, message.pushName ?? "", say);
               return;
             }
             if (turn.action === "rename_file" || turn.action === "delete_file") {
@@ -1285,7 +1360,11 @@ function isInvestigationResponse(value: unknown): value is InvestigationResponse
 }
 
 /** How long after Ava answers someone in a group their next untagged question still goes to her. */
-const GROUP_FOLLOW_UP_MS = 3 * 60_000;
+const GROUP_FOLLOW_UP_MS = 4 * 60_000;
+
+function bareUserId(id: string): string {
+  return id.split("@")[0]!.split(":")[0]!;
+}
 
 function isBotAddressedQuote(context: { quotedAuthor?: string }, botIds: string[]): boolean {
   return Boolean(context.quotedAuthor && botIds.filter(Boolean).some((id) => id.split("@")[0]!.split(":")[0] === context.quotedAuthor!.split("@")[0]!.split(":")[0]));
