@@ -13,6 +13,47 @@ export function isExplicitFileResend(text: string): boolean {
   return /\b(?:resend|send\s+(?:it|that|the\s+\w+)\s+again|send\s+again|again\s+please|one\s+more\s+time|another\s+copy)\b/i.test(text);
 }
 
+/** Save actions must be supported by the current message, not something in old chat context. */
+export function isExplicitFileSaveRequest(text: string): boolean {
+  return /^\s*(?:save|keep|store)\b/i.test(text)
+    || /\b(?:save|keep|store|hold|remember)\b.{0,40}\b(?:this|it|that|for me|pic|picture|photo|image|file|document|video|attachment|one)\b/i.test(text)
+    || /\b(?:hold on to|hang on to|keep safe|don't lose|dont lose)\b.{0,40}\b(?:this|it|that|pic|picture|photo|image|file|one)\b/i.test(text);
+}
+
+export function fileSaveDisposition(
+  explicitRequest: boolean,
+  hasFreshAttachment: boolean,
+  recentlySavedLabel?: string,
+): "ignore" | "save" | "already-saved" | "needs-file" {
+  if (!explicitRequest) return "ignore";
+  if (hasFreshAttachment) return "save";
+  if (recentlySavedLabel?.trim()) return "already-saved";
+  return "needs-file";
+}
+
+/** Natural fallback when a stale model action doesn't match the current group message. */
+export function staleSaveReply(message: string, hasAttachment: boolean): string {
+  if (/(?:^|[^a-z])(?:bug|issue|problem|wrong)(?:$|[^a-z])/i.test(message)) return "Another bug? Tell me what happened.";
+  if (/(?:^|[^a-z])(?:see|look at|what's in|what is in)(?:$|[^a-z])/i.test(message) && hasAttachment) return "I can see it. What would you like to know about the picture?";
+  if (hasAttachment) return "I can see the picture. What would you like me to do with it?";
+  return "What did you mean by that?";
+}
+
+/** Claims an attachment while its upload and record write are in flight. */
+export class FileSaveTracker {
+  private readonly pending = new Set<string>();
+
+  begin(key: string): boolean {
+    if (this.pending.has(key)) return false;
+    this.pending.add(key);
+    return true;
+  }
+
+  complete(key: string): void {
+    this.pending.delete(key);
+  }
+}
+
 /** Singular or vague requests must not fan out to several saved attachments. */
 export function needsFileClarification(query: string, matchCount: number, listing = false): boolean {
   if (listing || matchCount <= 1) return false;

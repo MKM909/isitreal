@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { RecentFileDeliveryTracker, isClearSavedFileRequest, isExplicitFileResend, needsFileClarification, shouldPauseAfterBackgroundWork } from "./file-delivery";
+import { FileSaveTracker, RecentFileDeliveryTracker, fileSaveDisposition, isClearSavedFileRequest, isExplicitFileResend, isExplicitFileSaveRequest, needsFileClarification, shouldPauseAfterBackgroundWork, staleSaveReply } from "./file-delivery";
 import { KeyedWorkQueue } from "./keyed-work-queue";
 
 test("recognizes a clear saved-file request without confusing it with money or link requests", () => {
@@ -55,6 +55,28 @@ test("a detached task never clears typing over a newer message in progress", () 
   assert.equal(shouldPauseAfterBackgroundWork(0, 0, 0), true);
   assert.equal(shouldPauseAfterBackgroundWork(0, 1, 0), false);
   assert.equal(shouldPauseAfterBackgroundWork(0, 0, 1), false);
+});
+
+test("only a current explicit request can start a save, and saved files do not ask for the attachment again", () => {
+  assert.equal(isExplicitFileSaveRequest("Can you store it?"), true);
+  assert.equal(isExplicitFileSaveRequest("Please keep this photo for me"), true);
+  assert.equal(isExplicitFileSaveRequest("hold on to that picture"), true);
+  assert.equal(isExplicitFileSaveRequest("Can you see this?"), false);
+  assert.equal(isExplicitFileSaveRequest("Faith, another bug"), false);
+  assert.equal(fileSaveDisposition(false, true), "ignore");
+  assert.equal(fileSaveDisposition(true, true), "save");
+  assert.equal(fileSaveDisposition(true, false, "Micah's retaliation selfie"), "already-saved");
+  assert.equal(fileSaveDisposition(true, false), "needs-file");
+  assert.equal(staleSaveReply("Can you see this?", true), "I can see it. What would you like to know about the picture?");
+  assert.equal(staleSaveReply("Faith, another bug", false), "Another bug? Tell me what happened.");
+});
+
+test("one attachment can only have one save upload in flight", () => {
+  const tracker = new FileSaveTracker();
+  assert.equal(tracker.begin("group|person|message-id"), true);
+  assert.equal(tracker.begin("group|person|message-id"), false);
+  tracker.complete("group|person|message-id");
+  assert.equal(tracker.begin("group|person|message-id"), true);
 });
 
 test("a slow file download does not hold the conversation lane for the next message", async () => {

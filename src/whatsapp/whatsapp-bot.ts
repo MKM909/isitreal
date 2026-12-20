@@ -27,7 +27,7 @@ import { randomUUID } from "node:crypto";
 import { selectWhatsAppWebVersion } from "./wa-version";
 import { KeyedWorkQueue } from "./keyed-work-queue";
 import { ActiveDmInboxWork, DurableDmInbox } from "./dm-inbox";
-import { isClearSavedFileRequest, isExplicitFileResend, needsFileClarification, RecentFileDeliveryTracker, shouldPauseAfterBackgroundWork } from "./file-delivery";
+import { fileSaveDisposition, FileSaveTracker, isClearSavedFileRequest, isExplicitFileResend, isExplicitFileSaveRequest, needsFileClarification, RecentFileDeliveryTracker, shouldPauseAfterBackgroundWork, staleSaveReply } from "./file-delivery";
 
 const MAX_QUEUED_MESSAGES = 20;
 const MIN_OUTBOUND_INTERVAL_MS = 2_500;
@@ -283,9 +283,11 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   // The latest photo or file each person sent privately, so "save that" a moment later works.
   type RecentMedia = NonNullable<ReturnType<typeof findMediaMessage>> & { message: WAMessage; at: number; seen?: { base64: string; mimeType: "image/jpeg" | "image/png" | "image/webp" } };
   const recentMedia = new Map<string, RecentMedia>();
+  const recentlySavedMedia = new Map<string, { label: string; at: number }>();
   const RECENT_MEDIA_MS = 30 * 60_000;
   const MAX_SAVE_BYTES = 15 * 1024 * 1024;
   const fileDeliveries = new RecentFileDeliveryTracker<WAMessage>();
+  const fileSaveTasks = new FileSaveTracker();
   const activeFileWork = new Map<string, number>();
   const recentStickerIds = new Map<string, string[]>();
 
@@ -564,8 +566,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   };
 
   /** Keeps the person's latest photo or file in private storage under the name they gave it. */
-  const saveRecentFile = async (socket: WASocket, jid: string, aliases: string[], label: string, say: (text: string) => Promise<void>, tags: string[] = [], mediaKey = jid): Promise<void> => {
-    const media = recentMedia.get(mediaKey);
+  const saveRecentFile = async (socket: WASocket, jid: string, aliases: string[], label: string, say: (text: string) => Promise<void>, tags: string[] = [], mediaKey = jid, selectedMedia?: RecentMedia): Promise<void> => {
+    const media = selectedMedia ?? recentMedia.get(mediaKey);
     if (!media || Date.now() - media.at > RECENT_MEDIA_MS) {
       await say("Send me the photo or file first, then tell me to keep it.");
       return;
@@ -604,6 +606,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     }
     if (!saved) { await say("Sorry, I couldn't save it just now. Try again in a minute?"); return; }
     if (recentMedia.get(mediaKey) === media) recentMedia.delete(mediaKey);
+    recentlySavedMedia.set(mediaKey, { label: saved.label, at: Date.now() });
+    if (recentlySavedMedia.size > 500) recentlySavedMedia.delete(recentlySavedMedia.keys().next().value as string);
     await say(`Kept it as "${saved.label}". Just ask me for it whenever you need it.`);
     console.info(`Saved a WhatsApp ${media.kind} for someone.`);
   };
@@ -944,8 +948,11 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     tags: string[],
     mediaKey: string,
     chatJid: string,
+    selectedMedia: RecentMedia,
+    saveKey: string,
   ): void => runFileTask(socket, chatJid,
-    () => saveRecentFile(socket, owner, aliases, label, say, tags, mediaKey),
+    () => saveRecentFile(socket, owner, aliases, label, say, tags, mediaKey, selectedMedia)
+      .finally(() => fileSaveTasks.complete(saveKey)),
     async (error) => {
       console.warn(`Saved WhatsApp file upload failed: ${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}`);
       await say("Sorry, I couldn't save that file just now. Try again in a minute?");
@@ -1302,16 +1309,48 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               return;
             }
             if (turn.action === "save_file") {
+              const mediaKey = group ? `${jid}|${bareUserId(group.sender ?? "")}` : jid;
+              const saveMedia = media && Date.now() - media.at < RECENT_MEDIA_MS ? media : undefined;
+              const savedBefore = recentlySavedMedia.get(mediaKey);
+              const recentlySavedLabel = savedBefore && Date.now() - savedBefore.at < RECENT_MEDIA_MS ? savedBefore.label : undefined;
+              const saveDisposition = fileSaveDisposition(
+                isExplicitFileSaveRequest(currentUserText), Boolean(saveMedia), recentlySavedLabel,
+              );
+              if (saveDisposition === "ignore") {
+                // Recent group context can contain an old save request. Never act on it again.
+                if (turn.reply) await say(turn.reply);
+                else if (currentUserText.trim() || saveMedia) await say(staleSaveReply(currentUserText, Boolean(saveMedia)));
+                else console.info("Ignored a stale save-file action that the current message did not request.");
+                return;
+              }
+              if (saveDisposition === "already-saved") {
+                await say(`I already kept "${recentlySavedLabel}" for you. Ask me to send it whenever you need it, or send another photo if you meant a different one.`);
+                return;
+              }
+              if (saveDisposition === "needs-file" || !saveMedia) {
+                await say("I don't see a recent photo or file attached here. Send it in this chat and tell me to keep it.");
+                return;
+              }
+              if (group && !speakerIds.length) {
+                await say("I couldn't tell who asked me to keep that file. Please tag me again with the photo.");
+                return;
+              }
+              const saveKey = `${mediaKey}|${saveMedia.message.key.id ?? saveMedia.at}`;
+              if (!fileSaveTasks.begin(saveKey)) {
+                await say("I'm already keeping that one for you.");
+                return;
+              }
               const [label, tags = ""] = (turn.claimToCheck || media?.caption || "file").split(/\s*\|\s*/, 2);
               // In a group the file is kept for the person who asked, in their own private files.
-              await say("I'll keep that for you.");
-              if (group) {
-                if (speakerIds.length) startSavedFileUpload(socket, speakerIds[0]!, speakerIds.slice(1), label || "file", say,
-                  splitTags(tags), `${jid}|${bareUserId(group.sender ?? "")}`, jid);
-              } else {
-                directHandled = true;
-                startSavedFileUpload(socket, jid, aliases, label || "file", say, splitTags(tags), jid, jid);
+              try {
+                await say("I'll keep that for you.");
+              } catch (error) {
+                fileSaveTasks.complete(saveKey);
+                throw error;
               }
+              if (!group) directHandled = true;
+              startSavedFileUpload(socket, group ? speakerIds[0]! : jid, group ? speakerIds.slice(1) : aliases, label || "file", say,
+                splitTags(tags), mediaKey, jid, saveMedia, saveKey);
               return;
             }
             if (turn.action === "get_file") {

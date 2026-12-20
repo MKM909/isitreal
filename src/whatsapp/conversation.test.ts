@@ -24,6 +24,18 @@ test("prompt gives Ava visual sticker descriptions and use cases, not just broad
   assert.match(prompt, /A playful tease, not a serious complaint/);
 });
 
+test("save-file decisions are based on the newest request, not an old group turn", () => {
+  let systemPrompt = "";
+  const model = { generateJson: async () => ({}), generateText: async (request: { systemPrompt: string }) => {
+    systemPrompt = request.systemPrompt;
+    return "ACTION: reply\nCLAIM: none\nREMEMBER: none\nREPLY: I saw that.";
+  } };
+  return decideConversationTurn(model, { facts: [], cases: [], turns: [] }, "Faith, another bug", undefined, { group: true }).then(() => {
+    assert.match(systemPrompt, /only when the NEWEST user message itself asks you to keep a photo or file/);
+    assert.match(systemPrompt, /Do not choose save_file because an earlier message in the thread asked to save a file/);
+  });
+});
+
 test("dashboard voice settings reach both ordinary and investigation reply prompts", async () => {
   const context = {
     facts: [], cases: [], turns: [],
