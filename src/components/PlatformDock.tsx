@@ -139,10 +139,10 @@ function useBaseSize() {
  *   in    — the slot re-opens, then the new icon scales back up with a little jump before resting
  */
 type Phase = "idle" | "out" | "gone" | "in";
-const OUT_MS = 650;
-const COLLAPSE_MS = 600;
-const POP_IN_MS = 1100;
-const POP_IN_DELAY_MS = 250;
+const OUT_MS = 520;
+const COLLAPSE_MS = 480;
+const POP_IN_MS = 800;
+const POP_IN_DELAY_MS = 150;
 const IN_MS = POP_IN_DELAY_MS + POP_IN_MS + 100;
 
 export function PlatformDock() {
@@ -173,7 +173,7 @@ export function PlatformDock() {
         setSlotIsToday((today) => !today);
         setPhase("gone");
       }],
-      gone: [COLLAPSE_MS + 150, () => setPhase("in")], // brief hold while the pill hugs the other icons
+      gone: [COLLAPSE_MS + 100, () => setPhase("in")], // brief hold while the pill hugs the other icons
       in: [IN_MS, () => setPhase("idle")],
     };
     const [delay, advance] = next[phase];
@@ -198,7 +198,7 @@ export function PlatformDock() {
       : phase === "gone"
         ? undefined
         : phase === "in"
-          ? `dock-pop-in ${POP_IN_MS}ms ease-in-out ${POP_IN_DELAY_MS}ms both`
+          ? `dock-pop-in ${POP_IN_MS}ms linear ${POP_IN_DELAY_MS}ms both`
           : undefined;
 
   return (
