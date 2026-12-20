@@ -194,3 +194,64 @@ function asRecord(value: unknown): Record<string, any> {
 }
 
 export const PHISHING_FOLLOW_UP = "Have you already opened that link or typed anything into it? Tell me, and I'll help you with what to do next.";
+
+/** The sticker in a message (inside any wrapper), or null. */
+export function findStickerMessage(input: unknown): { mimeType: string; animated: boolean; fileSha256?: string } | null {
+  let content = asRecord(input);
+  for (let depth = 0; depth < 5; depth += 1) {
+    const sticker = asRecord(content.stickerMessage);
+    if (content.stickerMessage) {
+      const sha = sticker.fileSha256;
+      const hash = sha instanceof Uint8Array ? Buffer.from(sha).toString("hex") : typeof sha === "string" ? Buffer.from(sha, "base64").toString("hex") : undefined;
+      return { mimeType: typeof sticker.mimetype === "string" ? sticker.mimetype : "image/webp", animated: sticker.isAnimated === true, fileSha256: hash };
+    }
+    const wrapped = [content.ephemeralMessage, content.viewOnceMessage, content.viewOnceMessageV2, content.viewOnceMessageV2Extension]
+      .map((value) => asRecord(value).message)
+      .find((value) => value && typeof value === "object");
+    if (!wrapped) return null;
+    content = asRecord(wrapped);
+  }
+  return null;
+}
+
+/** True for something a person actually said or sent (text, picture, voice note, file, sticker), not reactions, edits or receipts. */
+export function hasUserContent(input: unknown): boolean {
+  const parsed = parseWhatsAppMessageContent(input);
+  return Boolean(parsed.text || parsed.isImage || findMediaMessage(input) || findAudioMessage(input) || findStickerMessage(input) || findContacts(input).length);
+}
+
+/** True when a group message calls Ava by name ("Ava", "hey ava", "@ava"). */
+export function mentionsAvaByName(text: string | null | undefined): boolean {
+  return Boolean(text && /(^|[^\p{L}\p{N}_])@?ava(?![\p{L}\p{N}_])/iu.test(text));
+}
+
+/** Contact cards in a message: name and international phone digits (from the vCard). */
+export function findContacts(input: unknown): Array<{ name: string; phone: string }> {
+  let content = asRecord(input);
+  for (let depth = 0; depth < 5; depth += 1) {
+    const cards = [asRecord(content.contactMessage), ...((asRecord(content.contactsArrayMessage).contacts as unknown[] | undefined) ?? []).map(asRecord)]
+      .filter((card) => typeof card.vcard === "string");
+    if (cards.length) {
+      return cards.slice(0, 10).flatMap((card) => {
+        const vcard = String(card.vcard);
+        const name = (typeof card.displayName === "string" && card.displayName.trim()) || vcard.match(/^FN:(.*)$/m)?.[1]?.trim() || "Contact";
+        const waid = vcard.match(/waid=(\d{7,15})/)?.[1];
+        const tel = vcard.match(/^TEL[^:]*:(.*)$/m)?.[1]?.replace(/[^\d+]/g, "");
+        const phone = normalizePhone(waid ?? tel ?? "");
+        return phone ? [{ name: name.slice(0, 80), phone }] : [];
+      });
+    }
+    const wrapped = [content.ephemeralMessage, content.viewOnceMessage, content.viewOnceMessageV2]
+      .map((value) => asRecord(value).message).find((value) => value && typeof value === "object");
+    if (!wrapped) return [];
+    content = asRecord(wrapped);
+  }
+  return [];
+}
+
+/** International digits for a phone number; Nigerian local numbers (0803...) become 234803... */
+export function normalizePhone(raw: string): string | null {
+  let digits = raw.replace(/[^\d]/g, "");
+  if (/^0\d{10}$/.test(digits)) digits = `234${digits.slice(1)}`;
+  return /^\d{8,15}$/.test(digits) ? digits : null;
+}

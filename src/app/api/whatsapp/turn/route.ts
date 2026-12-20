@@ -5,6 +5,7 @@ import { createModelClient } from "@/agent/model-client";
 import { HttpBodyError, readJsonLimited } from "@/lib/http-body";
 import { isValidServiceBearer, serviceApiError } from "@/lib/service-bearer";
 import { ProactiveStore } from "@/memory/proactive-store";
+import { StickerStore } from "@/memory/sticker-store";
 import { WhatsAppChatMemory } from "@/memory/whatsapp-memory";
 import { styleGuidanceFor } from "@/style/style-store";
 import { decideConversationTurn, isBareAcknowledgement } from "@/whatsapp/conversation";
@@ -32,6 +33,8 @@ const requestSchema = z.object({
   recordOnly: z.boolean().optional(),
   /** Note their message now; the bot records the reply itself once it has actually sent it. */
   deferReply: z.boolean().optional(),
+  /** In a group: who is speaking, so their own private memory and files can help them (and only them). */
+  speaker: z.object({ id: z.string().trim().min(3).max(200), aliases: z.array(z.string().trim().min(3).max(200)).max(4).default([]) }).optional(),
 }).strict();
 
 export const runtime = "nodejs";
@@ -70,12 +73,19 @@ export async function POST(request: Request): Promise<Response> {
     }
     const proactive = new ProactiveStore();
     const statusReply = parsed.data.statusReply;
-    const [loaded, style, savedFiles, pendingFollowUps, statusPost] = await Promise.all([
+    const isGroupChat = chatId.endsWith("@g.us");
+    const speakerMemory = isGroupChat && parsed.data.speaker
+      ? await WhatsAppChatMemory.open(parsed.data.speaker.id, parsed.data.speaker.aliases).catch(() => null)
+      : null;
+    const [loaded, style, savedFiles, pendingFollowUps, statusPost, speakerRecall, speakerFiles, stickerMoods] = await Promise.all([
       memory.loadContext(text),
       styleGuidanceFor(text).catch(() => undefined),
       proactive.listFiles(memory.userId, 30).catch(() => []),
       proactive.pendingTopics(chatId).catch(() => []),
       statusReply ? (statusReply.messageId ? proactive.postByMessageId(statusReply.messageId) : Promise.resolve(null)).then((post) => post ?? (statusReply.quoted ? null : proactive.latestPost())).catch(() => null) : Promise.resolve(null),
+      speakerMemory ? speakerMemory.recall(text).catch(() => null) : Promise.resolve(null),
+      speakerMemory ? proactive.listFiles(speakerMemory.userId, 30).catch(() => []) : Promise.resolve([]),
+      new StickerStore().moods().catch(() => [] as string[]),
     ]);
     // Noted before answering, so a message they send while this one is being answered sees it.
     if (parsed.data.deferReply) await memory.addTurns([{ role: "user", text }]);
@@ -84,6 +94,8 @@ export async function POST(request: Request): Promise<Response> {
       attachment: parsed.data.attachment,
       savedFiles: savedFiles.map((file) => `${file.label} (${file.kind}, ${file.createdAt.slice(0, 10)})`),
       pendingFollowUps,
+      stickerMoods,
+      speaker: speakerRecall ? { ...speakerRecall, files: speakerFiles.map((file) => `${file.label} (${file.kind})`) } : undefined,
       statusPost: statusPost || statusReply?.quoted
         ? { kind: statusPost?.kind ?? "post", caption: statusPost?.caption ?? statusReply?.quoted ?? "", details: statusPost ? JSON.stringify(statusPost.details).slice(0, 800) : undefined }
         : undefined,
@@ -110,8 +122,8 @@ export async function POST(request: Request): Promise<Response> {
     // Save after the response so the reply isn't held up by memory writes.
     after(() => Promise.all([
       parsed.data.deferReply ? Promise.resolve() : memory.addTurns(decision.action === "reply" && decision.reply ? [{ role: "user", text }, { role: "assistant", text: decision.reply.replace(/^\s*-{3,}\s*$/gm, "").replace(/\n{2,}/g, "\n").trim() }] : [{ role: "user", text }]),
-      // A person's private profile facts must not become shared group memory.
-      chatId.endsWith("@g.us") ? Promise.resolve() : memory.remember(decision.remember),
+      // A person's private facts go to their OWN memory, never to the shared group memory.
+      !isGroupChat ? memory.remember(decision.remember) : speakerMemory ? speakerMemory.remember(decision.remember) : Promise.resolve(),
       // Proactive check-ins: plan one when they mention something a friend would follow up on.
       decision.followUp === "cancel" ? proactive.cancelFollowUps(chatId)
         : decision.followUp ? proactive.scheduleFollowUp(memory.userId, chatId, decision.followUp).then(() => undefined)
@@ -126,7 +138,9 @@ export async function POST(request: Request): Promise<Response> {
     ]).then(() => undefined, (error: unknown) => console.error("WhatsApp turn save failed:", error instanceof Error ? error.message : "unknown")));
     return Response.json(
       {
-        action: decision.action, reply: decision.reply, claimToCheck: decision.claimToCheck,
+        action: decision.action, reply: decision.reply, claimToCheck: decision.claimToCheck, sticker: decision.sticker || undefined,
+        // Their very first message to Ava: the bot follows the answer with what she can do.
+        firstContact: !isGroupChat && loaded.turns.length === 0 && loaded.cases.length === 0 || undefined,
         // So the bot runs checks with the person's own region and language from the dashboard.
         settings: { region: memory.account?.region || "Nigeria", language: memory.account?.language || "English" },
       },

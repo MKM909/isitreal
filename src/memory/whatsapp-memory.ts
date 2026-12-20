@@ -97,8 +97,8 @@ export class WhatsAppChatMemory {
         .order("created_at", { ascending: false }).limit(20),
       this.db.from("memory_nodes").select("content")
         .eq("owner_user_id", this.userId).eq("node_type", "preference").is("valid_until", null)
-        .order("created_at", { ascending: true }).limit(30),
-      this.store.search(this.userId, message, { scopeIds: [this.scopeId], matchCount: 6 }).catch(() => []),
+        .order("created_at", { ascending: false }).limit(40),
+      this.store.search(this.userId, message, { scopeIds: [this.scopeId], matchCount: 10 }).catch(() => []),
     ]);
     if (turnsResult.error || factsResult.error) throw new Error("WhatsApp chat memory could not be loaded.");
     const groupNotes = await this.db.from("memory_nodes").select("content,created_at")
@@ -125,7 +125,8 @@ export class WhatsAppChatMemory {
         alerts: this.account.alerts,
       } : undefined,
       groupNotes: (groupNotes.data ?? []).reverse().map((row) => `[${String(row.created_at).slice(0, 16).replace("T", " ")}] ${String(row.content)}`),
-      facts: (factsResult.data ?? []).map((row) => String(row.content)),
+      facts: (factsResult.data ?? []).reverse().map((row) => String(row.content)),
+      related: relatedNotes(related, (factsResult.data ?? []).map((row) => String(row.content))),
       turns: (turnsResult.data ?? []).reverse().map((row) => ({
         role: (row.properties as { role?: string })?.role === "assistant" ? "assistant" as const : "user" as const,
         text: String(row.content),
@@ -144,6 +145,50 @@ export class WhatsAppChatMemory {
         };
       }),
     };
+  }
+
+  /**
+   * This person's own memory for use in a group they're speaking in: what they told Ava (newest
+   * first, plus whatever matches the message by meaning). Only ever shown for their own messages.
+   */
+  async recall(message: string): Promise<{ facts: string[]; related: string[] }> {
+    const [factsResult, related] = await Promise.all([
+      this.db.from("memory_nodes").select("content")
+        .eq("owner_user_id", this.userId).eq("node_type", "preference").is("valid_until", null)
+        .order("created_at", { ascending: false }).limit(25),
+      this.store.search(this.userId, message, { scopeIds: [this.scopeId], matchCount: 8 }).catch(() => []),
+    ]);
+    const facts = (factsResult.data ?? []).reverse().map((row) => String(row.content));
+    return { facts, related: relatedNotes(related, facts) };
+  }
+
+  /** Saves a contact card the person shared (private to them). Returns false if it was already saved. */
+  async saveContact(name: string, phone: string): Promise<boolean> {
+    const { data: existing } = await this.db.from("memory_nodes").select("id")
+      .eq("owner_user_id", this.userId).eq("node_type", "preference").eq("properties->>kind", "contact").eq("properties->>phone", phone).limit(1);
+    if ((existing ?? []).length) return false;
+    const content = `The user saved a contact: ${name}`;
+    let vectors: number[][] | undefined;
+    try { vectors = await this.embeddings.embedMany([content]); } catch { /* full-text fallback */ }
+    const { error } = await this.db.from("memory_nodes").insert({
+      scope_id: this.scopeId, owner_user_id: this.userId, node_type: "preference", label: "Saved contact",
+      content, properties: { channel: "whatsapp", source: "user_stated", kind: "contact", name, phone },
+      ...(vectors?.[0] ? { embedding: vectors[0] } : {}),
+    });
+    if (error) throw new Error("The contact could not be saved.");
+    return true;
+  }
+
+  /** The person's saved contacts whose name matches (all of them for an empty query). */
+  async findContacts(query: string): Promise<Array<{ name: string; phone: string }>> {
+    const { data, error } = await this.db.from("memory_nodes").select("properties")
+      .eq("owner_user_id", this.userId).eq("node_type", "preference").eq("properties->>kind", "contact").limit(500);
+    if (error) throw new Error("Saved contacts could not be loaded.");
+    const contacts = (data ?? []).map((row) => row.properties as { name: string; phone: string });
+    const words = query.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= 2);
+    if (!words.length) return contacts.slice(0, 20);
+    return contacts.map((contact) => ({ contact, score: words.filter((word) => contact.name.toLowerCase().includes(word)).length }))
+      .filter((entry) => entry.score > 0).sort((a, b) => b.score - a.score).slice(0, 5).map((entry) => entry.contact);
   }
 
   async addTurns(turns: Array<{ role: "user" | "assistant"; text: string }>): Promise<void> {
@@ -283,4 +328,13 @@ async function loadLinkedAccount(db: AdminClient, chatUserId: string): Promise<L
       reportedInteractions: (profile?.alert_preferences as Record<string, unknown> | null)?.reportedInteractions === true,
     },
   };
+}
+
+/** Memories found by meaning that aren't already in the fact list (facts, group notes, checks), short. */
+function relatedNotes(found: Array<{ type: string; content: string; label: string; createdAt: string }>, known: string[]): string[] {
+  const seen = new Set(known.map((fact) => fact.toLowerCase()));
+  return found
+    .filter((item) => item.content && !seen.has(item.content.toLowerCase()))
+    .slice(0, 6)
+    .map((item) => `${item.createdAt.slice(0, 10)} ${item.type === "conversation" ? "(chat)" : item.type === "preference" ? "" : `(${item.label})`} ${item.content.replace(/\s+/g, " ").slice(0, 300)}`.replace(/\s+/g, " ").trim());
 }

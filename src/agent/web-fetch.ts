@@ -34,6 +34,8 @@ export interface FetchedPage {
   text: string;
   redirects: string[];
   indicators: string[];
+  /** Links on the page to other pages of the same site (for a short follow-up crawl). */
+  links?: Array<{ url: string; text: string }>;
 }
 
 export class UnsafeUrlError extends Error {
@@ -102,11 +104,13 @@ export class SafeWebFetcher {
       const indicators = getUrlIndicators(rawUrl);
       let title = "";
       let text = "";
+      let links: Array<{ url: string; text: string }> = [];
 
       if (contentType.includes("text/html") || contentType.includes("application/xhtml+xml")) {
         const extracted = extractHtmlEvidence(rawBody);
         title = extracted.title;
         text = extracted.text;
+        links = sameSiteLinks(extracted.links, url);
         indicators.push(...extracted.indicators);
       } else if (contentType.startsWith("text/") || contentType.includes("application/json")) {
         text = rawBody.replace(/\s+/g, " ").trim().slice(0, 20_000);
@@ -126,6 +130,7 @@ export class SafeWebFetcher {
         text,
         redirects,
         indicators: unique(indicators),
+        links,
       };
     }
 
@@ -261,7 +266,7 @@ function safeRequestError(error: Error): Error {
   return new PageFetchError("The destination could not be fetched.");
 }
 
-function extractHtmlEvidence(html: string): { title: string; text: string; indicators: string[] } {
+function extractHtmlEvidence(html: string): { title: string; text: string; indicators: string[]; links: Array<{ href: string; text: string }> } {
   const document = parseHtml(html);
   const titleElement = findElements(document, (element) => element.tagName === "title")[0]
     ?? findElements(document, (element) => element.tagName === "h1")[0];
@@ -299,14 +304,19 @@ function extractHtmlEvidence(html: string): { title: string; text: string; indic
     if (score > bestScore) { bestScore = score; readableText = text; }
   }
   if (!readableText) readableText = getText(document, NON_CONTENT_TAGS).replace(/\s+/g, " ").trim();
-  return { title, text: readableText.slice(0, 20_000), indicators };
+  const links = findElements(document, (element) => element.tagName === "a")
+    .map((anchor) => ({ href: getAttribute(anchor, "href") ?? "", text: getText(anchor, NON_CONTENT_TAGS).replace(/\s+/g, " ").trim().slice(0, 80) }))
+    .filter((link) => link.href && !/^(#|javascript:|mailto:|tel:)/i.test(link.href))
+    .slice(0, 300);
+  return { title, text: readableText.slice(0, 20_000), indicators, links };
 }
 
 function pageRequestsSensitiveData(visibleText: string, formMarkers: string[]): boolean {
   if (formMarkers.some((marker) => SENSITIVE_REQUEST.test(marker))) return true;
 
-  const nonNegatedText = visibleText.replace(
-    /\b(?:never|don't|do not|shouldn't|should not|avoid)\s+(?:enter|provide|submit|share|send|verify|confirm|input|upload|type|give)\b[^.!?]{0,180}[.!?]?/gi,
+  // Warnings ("Don't open it or share your PIN", "we will never ask for your OTP") are advice, not requests.
+  const nonNegatedText = visibleText.replace(/[\u2018\u2019\u02bc]/g, "'").replace(
+    /\b(?:never|don't|do not|dont|shouldn't|should not|avoid|won't|will not|no one should)\b[^.!?]{0,60}?\b(?:enter|provide|submit|share|send|verify|confirm|input|upload|type|give|ask)\b[^.!?]{0,180}[.!?]?/gi,
     " ",
   );
   const action = "(?:enter|provide|submit|share|send|verify|confirm|input|upload|type|give(?:\\s+us)?)";
@@ -335,3 +345,33 @@ const SHORTENERS = new Set([
 ]);
 const SENSITIVE_REQUEST = /\b(bvn|nin|otp|one[- ]time (password|code)|password|passcode|pin|cvv|security code|card number|bank account|account number|seed phrase|recovery phrase)\b/i;
 const NON_CONTENT_TAGS = new Set(["script", "style", "noscript", "nav", "footer", "aside", "iframe", "svg", "canvas", "button", "form"]);
+
+/** Links that stay on the same site (same host, or www./bare variant), HTTPS, de-duplicated. */
+function sameSiteLinks(links: Array<{ href: string; text: string }>, base: URL): Array<{ url: string; text: string }> {
+  const bare = (host: string) => host.toLowerCase().replace(/^www\./, "");
+  const seen = new Set<string>([base.toString().replace(/#.*$/, "")]);
+  const result: Array<{ url: string; text: string }> = [];
+  for (const link of links) {
+    let target: URL;
+    try { target = new URL(link.href, base); } catch { continue; }
+    if (!/^https?:$/.test(target.protocol) || bare(target.hostname) !== bare(base.hostname)) continue;
+    target.hash = "";
+    target.protocol = "https:";
+    const key = target.toString();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({ url: key, text: link.text });
+    if (result.length >= 60) break;
+  }
+  return result;
+}
+
+const POLICY_LINK = /privacy|terms|policy|legal|contact|about|support|help|faq|company|imprint|refund|disclaimer/i;
+
+/** Up to `limit` same-site pages that show who runs a site and how it treats people (privacy, terms, contact, about). */
+export function pickTrustPages(page: Pick<FetchedPage, "links" | "url">, limit = 3): string[] {
+  return (page.links ?? [])
+    .filter((link) => POLICY_LINK.test(`${link.text} ${new URL(link.url).pathname}`) && !/\.(pdf|zip|png|jpe?g|webp|svg|txt|xml)$/i.test(new URL(link.url).pathname))
+    .map((link) => link.url)
+    .slice(0, limit);
+}

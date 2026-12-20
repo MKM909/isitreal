@@ -110,6 +110,14 @@ export class ProactiveStore {
     }));
   }
 
+  async updateFile(ownerId: string, id: string, changes: { label?: string; description?: string }): Promise<boolean> {
+    const patch = Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined));
+    if (Object.keys(patch).length === 0) return false;
+    const { data, error } = await this.db.from("whatsapp_saved_files").update(patch).eq("id", id).eq("owner_user_id", ownerId).select("id");
+    if (error) throw storeError(error, "The saved file could not be updated.");
+    return (data ?? []).length > 0;
+  }
+
   async deleteFile(ownerId: string, id: string): Promise<SavedFileRow | null> {
     const file = (await this.listFiles(ownerId)).find((entry) => entry.id === id);
     if (!file) return null;

@@ -109,6 +109,13 @@ export const PRIVACY_SECTIONS: PrivacySection[] = [
     ],
   },
   {
+    id: "contact",
+    title: "Contact us",
+    paragraphs: [
+      "Questions about your data, a request to see, correct or delete it, or something that looks wrong? Email okohmicah00@gmail.com or message Ava on WhatsApp. We aim to reply within a few days.",
+    ],
+  },
+  {
     id: "changes",
     title: "Changes to this policy",
     paragraphs: [

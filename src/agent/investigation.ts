@@ -22,7 +22,7 @@ import {
   isNigerianNewsSource,
   isNigerianOfficialSource,
 } from "./source-registry";
-import { SafeWebFetcher, getUrlIndicators, type FetchedPage } from "./web-fetch";
+import { SafeWebFetcher, getUrlIndicators, pickTrustPages, type FetchedPage } from "./web-fetch";
 import { WebSearchService, type WebSearchHit } from "./web-search";
 import { sharedWebSearch } from "./shared-search";
 import { checkThreatIntel, type ThreatIntelResult } from "./threat-intel";
@@ -651,6 +651,21 @@ async function runLinkRiskInvestigator(args: InvestigatorArgs & { url: string })
     const source = store.addFetchedPage(fetchedPage);
     usedSourceIds.add(source.id);
     indicators.push(...fetchedPage.indicators);
+    // A short crawl: the site's own privacy, terms, contact and about pages (same site, same safety
+    // checks), so the verdict knows who runs it and how it treats people, not just the first page.
+    const trustPages = pickTrustPages(fetchedPage, 3);
+    if (trustPages.length) {
+      emit("link_check", "Checking the site's own privacy, terms and contact pages.", "link-risk-investigator");
+      const crawled = await Promise.allSettled(trustPages.map((page) => dependencies.fetcher.fetch(page, signal)));
+      throwIfAborted(signal);
+      const found: string[] = [];
+      for (const result of crawled) {
+        if (result.status !== "fulfilled" || result.value.status >= 400 || !result.value.text) continue;
+        usedSourceIds.add(store.addFetchedPage(result.value).id);
+        found.push(`${result.value.title || new URL(result.value.url).pathname} (${new URL(result.value.url).pathname})`);
+      }
+      if (found.length) indicators.push(`Also read the site's own pages: ${found.join("; ")}.`);
+    }
   } catch (error) {
     throwIfAborted(signal);
     fetchFailure = error instanceof Error ? error.message : "The destination could not be checked.";
@@ -697,7 +712,7 @@ async function runLinkRiskInvestigator(args: InvestigatorArgs & { url: string })
       purpose: "link_risk_investigator",
       signal,
       maxTokens: 1_500,
-      systemPrompt: `You are the link-risk investigator. Your goal: ${INVESTIGATOR_GOALS[2].goal} Check hostname indicators, the fetched page text, any sensitive-data request indicators, the redirect chain, and public search results. A URL shortener is a warning indicator, not proof of fraud. An HTTP/DNS fetch block is a safety limit, not proof that the site is malicious. Never say a link is safe. Use malicious only when direct, relevant evidence supports it; otherwise use suspicious, no_known_warning_signs, or not_checked. Cite only supplied source IDs. Return JSON with risk, summary, confidenceScore from 0 to 1, evidenceSourceIds, indicators, and limitations.`,
+      systemPrompt: `You are the link-risk investigator. Your goal: ${INVESTIGATOR_GOALS[2].goal} Check hostname indicators, the fetched page text, any sensitive-data request indicators, the redirect chain, and public search results. A URL shortener is a warning indicator, not proof of fraud. An HTTP/DNS fetch block is a safety limit, not proof that the site is malicious. A sign-in or sign-up form for the site's OWN accounts is normal on its own; it is a warning when the page copies another brand (a bank, WhatsApp, a government agency) or the domain doesn't match the brand it shows. A clear privacy policy, terms and real contact details on the site's own pages count in its favour (they don't prove it's safe). Never say a link is safe. Use malicious only when direct, relevant evidence supports it; otherwise use suspicious, no_known_warning_signs, or not_checked. Cite only supplied source IDs. Return JSON with risk, summary, confidenceScore from 0 to 1, evidenceSourceIds, indicators, and limitations.`,
       userPrompt: JSON.stringify({
         url,
         fetched: fetchedPage ? {

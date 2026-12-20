@@ -28,7 +28,7 @@ export async function POST(request: Request): Promise<Response> {
       systemPrompt: LOOK_SYSTEM_PROMPT,
       userPrompt: "Look at this picture and answer in the format.",
       image: { mimeType, base64: body.imageBase64 },
-      maxTokens: 1_800,
+      maxTokens: 3_000,
       temperature: 0.1,
     });
     const look = parseImageLook(raw);

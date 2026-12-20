@@ -20,6 +20,8 @@ const requestSchema = z.object({
   mimeType: z.string().trim().min(3).max(120),
   fileName: z.string().trim().max(200).optional(),
   caption: z.string().trim().max(1_000).optional(),
+  /** Search tags Ava chose from the conversation ("adimola", "friend", "uni"). */
+  tags: z.array(z.string().trim().min(1).max(40)).max(10).default([]),
   dataBase64: z.string().min(8).max(Math.ceil(MAX_SAVED_FILE_BYTES * 1.4)),
 }).strict();
 
@@ -49,15 +51,17 @@ export async function POST(request: Request): Promise<Response> {
       systemPrompt: "Describe this photo in one short line (under 25 words) so its owner can find it later: what it shows, and the document type if it is one (receipt, ID card, certificate, screenshot of a chat...). Never copy ID numbers, account or card numbers, phone numbers or addresses.",
       userPrompt: `The owner called it "${data.label}".`,
       image: { mimeType: imageMime, base64: Buffer.from(bytes).toString("base64") },
-      maxTokens: 80,
+      maxTokens: 400,
     }).then((text) => text.trim().slice(0, 300)).catch(() => "") : "";
     const store = new ProactiveStore();
     const id = await store.saveFile(memory.userId, {
-      label: data.label, description: [description, data.caption].filter(Boolean).join(" — ").slice(0, 600), kind, mimeType: data.mimeType,
+      label: data.label, description: [description, data.caption, data.tags.length ? `tags: ${data.tags.join(", ")}` : ""].filter(Boolean).join(" — ").slice(0, 600), kind, mimeType: data.mimeType,
       fileName, publicId: uploaded.publicId, resourceType: uploaded.resourceType, format: uploaded.format, bytes: uploaded.bytes,
     });
     uploaded = undefined;
     await memory.addTurns([{ role: "assistant", text: `(Saved their ${kind} as "${data.label}"${description ? `: ${description}` : ""}.)` }]).catch(() => undefined);
+    // Into their graph memory too, so "that picture of Adimola" connects to this file from any chat.
+    await memory.remember([`The user has a saved ${kind} called "${data.label}"${data.tags.length ? ` (${data.tags.join(", ")})` : ""}`]).catch(() => undefined);
     return Response.json({ id, label: data.label, kind, description }, { headers: { "cache-control": "no-store" } });
   } catch (error) {
     if (uploaded && cloudinary) await cloudinary.delete(uploaded).catch(() => undefined);

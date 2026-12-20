@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { GeminiClient, geminiKeys, KeyPool, restForError } from "./gemini";
+import { classifyGeminiError, GeminiClient, geminiKeys, KeyPool } from "./gemini";
 
 const KEYS = ["AIzaKEYONE-aaaaaaaaaaaaaaaaaaaa", "AIzaKEYTWO-bbbbbbbbbbbbbbbbbbbb", "AIzaKEYTHREE-cccccccccccccccccc"];
 const ok = (text: string) => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text }] }, finishReason: "STOP" }] }), { status: 200 });
@@ -21,28 +21,34 @@ test("rotates keys across requests and skips resting ones", () => {
   assert.equal(pool.order().length, 3);
 });
 
-test("knows how long a key should rest", () => {
-  assert.equal(restForError(429, '{"error":{"details":[{"retryDelay":"20s"}]}}'), 21_000);
-  assert.ok(restForError(429, "Quota exceeded for quota metric GenerateRequestsPerDayPerProjectPerModel")! >= 3_600_000);
-  assert.equal(restForError(403, ""), 24 * 3_600_000);
-  assert.equal(restForError(400, "API key not valid"), 24 * 3_600_000);
-  assert.equal(restForError(400, "bad request"), null);
+test("decides retry, next model or next key from the error", () => {
+  assert.deepEqual(classifyGeminiError(429, '{"error":{"details":[{"retryDelay":"3s"}]}}'), { kind: "retry", waitMs: 3_500 });
+  assert.equal(classifyGeminiError(429, '{"error":{"details":[{"retryDelay":"40s"}]}}').kind, "next_model");
+  assert.equal(classifyGeminiError(429, "Quota exceeded for quota metric GenerateRequestsPerDayPerProjectPerModel").kind, "next_model");
+  assert.equal(classifyGeminiError(503, "high demand").kind, "retry");
+  assert.equal(classifyGeminiError(404, "no longer available to new users").kind, "model_gone");
+  assert.equal(classifyGeminiError(403, "").kind, "next_key");
+  assert.equal(classifyGeminiError(400, "API key not valid").kind, "next_key");
+  assert.equal(classifyGeminiError(400, "bad request").kind, "fatal");
 });
 
-test("moves to the next key when one is rate limited, with the key in a header only", async () => {
-  const used: string[] = [];
+test("retries a busy model 3 times, then the next model on the same key, then the next key", async () => {
+  const calls: string[] = [];
   const client = new GeminiClient({
-    keys: [`${KEYS[0]}x`, `${KEYS[1]}x`],
+    keys: [`${KEYS[0]}r`, `${KEYS[1]}r`],
+    models: ["model-a", "model-b"],
     fetchImpl: async (url, init) => {
       assert.ok(!String(url).includes("AIza"), "key must not be in the URL");
-      const key = new Headers(init?.headers).get("x-goog-api-key")!;
-      used.push(key);
-      return used.length === 1 ? new Response('{"error":{"status":"RESOURCE_EXHAUSTED"}}', { status: 429 }) : ok("hello");
+      const key = new Headers(init?.headers).get("x-goog-api-key")!.slice(4, 10);
+      const model = String(url).match(/models\/([^:]+)/)![1]!;
+      calls.push(`${key}/${model}`);
+      if (key === "KEYONE" && model === "model-a") return new Response('{"error":{"details":[{"retryDelay":"0s"}]}}', { status: 429 });
+      if (key === "KEYONE" && model === "model-b") return new Response("Quota exceeded: GenerateRequestsPerDay", { status: 429 });
+      return ok("hello");
     },
   });
   assert.equal(await client.generateText({ purpose: "whatsapp_chat", systemPrompt: "s", userPrompt: "u" }), "hello");
-  assert.equal(used.length, 2);
-  assert.notEqual(used[0], used[1]);
+  assert.deepEqual(calls, ["KEYONE/model-a", "KEYONE/model-a", "KEYONE/model-a", "KEYONE/model-b", "KEYTWO/model-a"]);
 });
 
 test("parses JSON mode and reports cut-off output", async () => {
