@@ -28,7 +28,8 @@ test("sends a natural finding, advice, and limitations separately without repeat
   });
 
   assert.ok(Array.isArray(replies));
-  assert.equal(replies.length, 3);
+  assert.equal(replies.length, 4);
+  assert.match(replies[3]!, /^Have you already opened that link/); // asked in its own message
   assert.match(replies[0]!, /couldn't verify|could not confirm/i);
   assert.match(replies[0]!, /services\.gov\.ng/);
   assert.match(replies[0]!, /punchng\.com/);
@@ -51,5 +52,5 @@ test("fallback reply drops repeated sentences and internal jargon", () => {
   assert.equal((first!.match(/couldn’t verify this from the sources I checked/g) ?? []).length, 1);
   assert.doesNotMatch(first!, /synthesis/);
   assert.match(first!, /gifmi\.site has warning signs/);
-  assert.equal(last, undefined);
+  assert.match(last!, /^Have you already opened that link/); // the click question comes on its own
 });

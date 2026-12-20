@@ -196,7 +196,8 @@ export function createInvestigationHarness(dependencies: InvestigationDependenci
       const urls = collectUrls(text, normalizedInput.urls ?? []);
 
       emit("understanding", "Breaking your message into checkable claims.");
-      const claims = await extractClaims(dependencies.model, text, normalizedInput, options.signal, limitations);
+      // A link on its own has no claim to research: check the link and the site itself.
+      const claims = isLinkOnly(text) && urls.length > 0 ? [] : await extractClaims(dependencies.model, text, normalizedInput, options.signal, limitations);
       throwIfAborted(options.signal);
       if (claims.length === 0 && urls.length === 0) {
         const result: InvestigationResponse = {
@@ -1104,10 +1105,32 @@ async function mapLimit<T, U>(values: T[], concurrency: number, work: (value: T)
 
 function collectUrls(text: string, explicitUrls: string[]): string[] {
   const fromText = text.match(/https?:\/\/[^\s<>"'`]+/gi) ?? [];
-  const candidates = [...explicitUrls, ...fromText]
+  const candidates = [...explicitUrls, ...fromText, ...collectBareDomains(text)]
     .map((value) => value.trim().replace(/[),.!?;:]+$/g, ""))
     .filter((value) => /^https?:\/\//i.test(value));
   return uniqueByUrl(candidates.map((url) => ({ url } as WebSearchHit))).map((hit) => hit.url).slice(0, 3);
+}
+
+const LINK_FILLER = /^(is|this|that|it|its|real|fake|scam|legit|legitimate|genuine|true|check|checking|verify|site|website|web|link|url|page|safe|ok|okay|please|pls|plz|abeg|the|a|an|and|or|for|of|to|can|could|you|u|me|help|what|whats|about|really|here|one|from|by|on|in|i|my|someone|sent|got|received|hi|hello|hey|ava|is it|does|do|look|at|open|clicked|trust|trusted)$/i;
+
+/**
+ * True when a message is just a link (or links), maybe with a few words like "is this real?":
+ * there's no claim to research, so the check is about the link and the site itself.
+ */
+export function isLinkOnly(text: string): boolean {
+  if (!/https?:\/\//i.test(text) && collectBareDomains(text).length === 0) return false;
+  const rest = text
+    .replace(/https?:\/\/[^\s<>"'`]+/gi, " ")
+    .replace(/(?<![@\w./-])(?:www\.)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s<>"'`]*)?/gi, " ")
+    .toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, " ").split(/\s+/).filter(Boolean);
+  return rest.filter((word) => !LINK_FILLER.test(word)).length === 0;
+}
+
+/** "gifmi.site" or "www.xenontab.xyz" typed without http: still a link to check. */
+export function collectBareDomains(text: string): string[] {
+  const withoutUrls = text.replace(/https?:\/\/[^\s<>"'`]+/gi, " ");
+  const found = withoutUrls.match(/(?<![@\w./-])(?:www\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|ng|xyz|site|online|top|info|biz|link|live|shop|store|app|io|co|me|club|vip|icu|cc|win|click|buzz|life|fun|space|website|pro|tk|ml|ga|cf|gq|shop|ly)(?:\/[^\s<>"'`]*)?(?![\w-])/gi) ?? [];
+  return found.map((value) => `https://${value.replace(/[),.!?;:]+$/g, "")}`);
 }
 
 function uniqueByUrl<T extends { url: string }>(items: T[]): T[] {

@@ -44,6 +44,17 @@ export class SessionKeyValueStore {
     }
   }
 
+  /** Key names starting with a prefix (e.g. "session-": every chat the bot has an encryption session with). */
+  async keysWithPrefix(prefix: string): Promise<string[]> {
+    const keys: string[] = [];
+    for (let from = 0; ; from += 1_000) {
+      const { data, error } = await this.client.from(TABLE).select("key").eq("session_id", this.sessionId).like("key", `${prefix}%`).range(from, from + 999);
+      if (error) throw new Error(`WhatsApp session read failed: ${error.message}`);
+      keys.push(...(data ?? []).map((row) => row.key as string));
+      if (!data || data.length < 1_000) return keys;
+    }
+  }
+
   /** Raw upsert of already-serialized values (used by the one-time local import). */
   async importRaw(rows: Array<{ key: string; value: string }>): Promise<void> {
     const upserts = rows.map((row) => ({ session_id: this.sessionId, ...row, updated_at: new Date().toISOString() }));

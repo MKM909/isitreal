@@ -147,7 +147,10 @@ export class WhatsAppChatMemory {
   }
 
   async addTurns(turns: Array<{ role: "user" | "assistant"; text: string }>): Promise<void> {
-    const rows = turns.filter((turn) => turn.text.trim()).map((turn) => ({
+    // Explicit, increasing timestamps: rows inserted together otherwise tie, and the reply can sort before the question.
+    const base = Date.now();
+    const rows = turns.filter((turn) => turn.text.trim()).map((turn, index) => ({
+      created_at: new Date(base + index).toISOString(),
       scope_id: this.scopeId,
       owner_user_id: this.userId,
       node_type: "conversation",

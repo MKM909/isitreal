@@ -3,6 +3,11 @@
  *
  *   npm run style:build -- "<chat.zip or chat.txt>" [more files...]          # report only
  *   npm run style:build -- "<chat.zip>" --upload                              # report + replace corpus
+ *   npm run style:build -- "<chat.zip>" --dialogues "<dialogues_text.txt>"    # add a public casual-English dataset
+ *
+ * --dialogues takes a public everyday-conversation dataset (DailyDialog format: one dialogue per line,
+ * turns split by "__eou__"). Its easiest, shortest exchanges are added as extra examples (capped by
+ * --dialogue-limit, default 4000); the measured style profile still comes from the WhatsApp chats.
  *
  * Only scrubbed, short exchanges and aggregate statistics are stored (in Supabase, service-role
  * only). The raw export never leaves this machine and nothing is written to the repository.
@@ -13,7 +18,7 @@ import { readFileSync } from "node:fs";
 import { loadEnvConfig } from "@next/env";
 import { createClient } from "@supabase/supabase-js";
 
-import { buildExamples, buildStyleProfile, describeStyleProfile, parseWhatsAppExport, type StyleExample } from "../src/style/pipeline";
+import { buildExamples, buildStyleProfile, describeStyleProfile, parseDialogueLines, parseWhatsAppExport, pickCasualExamples, type StyleExample } from "../src/style/pipeline";
 import { StyleRetriever } from "../src/style/retriever";
 
 loadEnvConfig(process.cwd(), false, { info() {}, error() {} });
@@ -29,8 +34,11 @@ function readExport(path: string): string {
 async function main() {
   const args = process.argv.slice(2);
   const upload = args.includes("--upload");
-  const files = args.filter((arg) => !arg.startsWith("--"));
-  if (files.length === 0) throw new Error("Pass at least one exported chat (.zip or .txt).");
+  const optionValue = (name: string) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
+  const dialogueFiles = args.flatMap((arg, index) => args[index - 1] === "--dialogues" ? [arg] : []);
+  const dialogueLimit = Number(optionValue("--dialogue-limit")) || 4_000;
+  const files = args.filter((arg, index) => !arg.startsWith("--") && !["--dialogues", "--dialogue-limit"].includes(args[index - 1] ?? ""));
+  if (files.length === 0 && dialogueFiles.length === 0) throw new Error("Pass at least one exported chat (.zip or .txt) or --dialogues <file>.");
 
   const examples: StyleExample[] = [];
   let messageCount = 0;
@@ -39,7 +47,14 @@ async function main() {
     messageCount += messages.length;
     examples.push(...buildExamples(messages));
   }
-  const profile = buildStyleProfile(examples);
+  // The measured profile (length, emoji, rhythm) comes from real WhatsApp chats when there are any.
+  const profile = buildStyleProfile(examples.length ? examples : []);
+  for (const file of dialogueFiles) {
+    const extra = pickCasualExamples(buildExamples(parseDialogueLines(readFileSync(file, "utf8"))), dialogueLimit);
+    console.log(`Added ${extra.length} casual everyday exchanges from ${file}.`);
+    examples.push(...extra);
+  }
+  if (!profile.examples) Object.assign(profile, buildStyleProfile(examples));
 
   console.log(`Parsed ${messageCount} messages from ${files.length} chat(s) → ${examples.length} usable exchanges.`);
   console.log("Moments:", JSON.stringify(profile.intents));

@@ -227,6 +227,8 @@ export function isPidgin(text: string): boolean {
   // Emphatic "o"/"ohh" after a word ("better read ohh", "wait o") is Pidgin; "Ohh okay" at the start is English.
   if (/\S\s+o+h*\b/i.test(text.replace(/(^|\n|\/ )\s*o+h+\b/gi, "$1")) || /\b(?:wan|chop|dem|jor|fit (?:do|go|come)|don (?:finish|reach|tire)|o boy|omo)\b/i.test(text)) return true;
   if (/\bse+f+\b|(?<![/\w])na(?![/\w])|\bmad o+h*\b|\bo+h+[.!?]*$|^guy\b|\bomo\b|\bwahala\b/im.test(text)) return true;
+  // Object pronoun "am" after a verb: "ignore am", "leave am", "check am".
+  if (/\b(?:ignore|leave|do|check|send|take|see|open|call|delete|click|tell|give|use|carry|collect) am\b/i.test(text)) return true;
   // Weaker markers are also English words, so look for Pidgin grammar: "na him", "I don go", "e no", "make we", "no be", trailing " o".
   return /\b(?:na (?:him|so|me|you|una|dem|wetin|why|true)|(?:i|we|he|she|they|you|e) don (?:go|come|do|see|finish|tire|reach|call|enter|put|send)|\be (?:no|go|don|dey|be)\b|make (?:we|i|una|you) |no be|i no (?:know|go|fit|sabi|wan)|i wan|you go|how far)\b|[a-z] o[.!?]*$|\bo[.!?]*$/i.test(text.trim());
 }
@@ -246,4 +248,77 @@ export function mentionsSomeone(bubbles: string[], lowercaseWords?: Set<string>)
     if (lowercaseWords) return !lowercaseWords.has(clean.toLowerCase());
     return index > 0;
   }));
+}
+
+/**
+ * Public everyday-conversation datasets (DailyDialog's dialogues_text.txt style: one dialogue per
+ * line, turns split by "__eou__") → chat messages between two speakers, so the same example
+ * builder can use them. Each dialogue is its own session.
+ */
+export function parseDialogueLines(raw: string): ChatMessage[] {
+  const messages: ChatMessage[] = [];
+  let day = Date.UTC(2020, 0, 1);
+  for (const line of raw.split(/\r?\n/)) {
+    const turns = line.split("__eou__").map((turn) => detokenize(turn)).filter(Boolean);
+    if (turns.length < 2) continue;
+    turns.forEach((text, index) => messages.push({ at: new Date(day + index * 60_000), speaker: index % 2 === 0 ? "A" : "B", text }));
+    day += 24 * 60 * 60_000;
+  }
+  // Character names ("Hi, Jim.", "Sam, you've got to...") are words never written in lowercase: drop them.
+  const lowercase = new Set(messages.flatMap((message) => message.text.match(/\b\p{Ll}[\p{Ll}']+\b/gu) ?? []));
+  const isName = (word: string) => !NOT_NAMES.has(word) && !lowercase.has(word.toLowerCase());
+  for (const message of messages) {
+    message.text = message.text
+      .replace(/\b(?:Mr|Mrs|Ms|Miss|Dr)\.?\s+\p{Lu}\p{Ll}+/gu, (match) => (isName(match.split(/\s+/).pop()!) ? "" : match))
+      .replace(/\b\p{Lu}\p{Ll}+\b(?!['’])/gu, (word) => (isName(word) ? "" : word))
+      .replace(/\s*,\s*([,.!?])/g, "$1").replace(/^[\s,]+/, "").replace(/\s{2,}/g, " ").replace(/\s+([,.!?])/g, "$1").trim();
+    if (/^\p{Ll}/u.test(message.text)) message.text = message.text[0]!.toUpperCase() + message.text.slice(1);
+  }
+  return messages.filter((message) => message.text);
+}
+
+/** Undoes dataset tokenisation: "Hello , how are you ?" → "Hello, how are you?", "I ' m" → "I'm". */
+export function detokenize(text: string): string {
+  return text
+    .replace(/[’‘]/g, "'")
+    .replace(/\s*'\s*(m|s|re|ve|ll|d|t)\b/gi, (_match, tail: string) => `'${tail.toLowerCase()}`)
+    .replace(/\s+n't\b/gi, "n't")
+    .replace(/\s+([,.!?;:%)])/g, "$1")
+    .replace(/([($])\s+/g, "$1")
+    .replace(/([a-z])([.!?])([A-Z])/g, "$1$2 $3")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/**
+ * Keeps the easiest, most chat-like exchanges from a big public dataset: replies of 4-16 words made
+ * only of the language's most common words (plain, easy English), with no names or places, and
+ * every kind of moment represented.
+ */
+export function pickCasualExamples(examples: StyleExample[], limit: number, commonWords = 2_500): StyleExample[] {
+  const wordsOf = (text: string) => text.toLowerCase().match(/[a-z']+/g) ?? [];
+  const counts = new Map<string, number>();
+  for (const example of examples) for (const word of wordsOf(`${example.context} ${example.reply.join(" ")}`)) counts.set(word, (counts.get(word) ?? 0) + 1);
+  const common = new Set([...counts].sort((left, right) => right[1] - left[1]).slice(0, commonWords).map(([word]) => word));
+  const easy = (text: string, share: number) => { const words = wordsOf(text); return words.length > 0 && words.filter((word) => common.has(word)).length / words.length >= share; };
+  const plain = examples.filter((example) => {
+    const reply = example.reply.join(" ");
+    const capitalisedInside = reply.split(/\s+/).slice(1).filter((word) => /^[A-Z][a-z]/.test(word) && !/^(I|I'm|I'll|I've|I'd|OK|Okay)$/.test(word.replace(/[^\w']/g, ""))).length;
+    return example.features.words >= 4 && example.features.words <= 16
+      && capitalisedInside === 0 && !/[;:"()]/.test(reply)
+      && !/(^|\s)'[a-z]|,,|\s[,.]/.test(`${example.context} ${reply}`) // leftovers of dataset clean-up
+      && easy(reply, 1) && easy(example.context, 0.92);
+  });
+  // Mid-length first (about 6-10 words reads most like a natural text), then spread across moments.
+  const score = (example: StyleExample) => Math.abs(example.features.words - 8);
+  const byIntent = new Map<string, StyleExample[]>();
+  for (const example of plain.sort((left, right) => score(left) - score(right))) {
+    byIntent.set(example.intent, [...(byIntent.get(example.intent) ?? []), example]);
+  }
+  const picked: StyleExample[] = [];
+  const queues = [...byIntent.values()];
+  for (let round = 0; picked.length < limit && queues.some((queue) => queue.length > round); round += 1) {
+    for (const queue of queues) if (queue[round] && picked.length < limit) picked.push(queue[round]!);
+  }
+  return picked;
 }

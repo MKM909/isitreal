@@ -25,9 +25,11 @@ export async function POST(request: Request): Promise<Response> {
     // Remove external assets and scheduled messaging before deleting the identity. If cleanup
     // fails, keep the identity so the user can retry instead of leaving private files orphaned.
     const proactive = new ProactiveStore();
-    await proactive.deleteAllFiles(memory.userId);
-    await proactive.cancelFollowUps(parsed.data.chatId);
-    await proactive.removeAudience(parsed.data.chatId);
+    // Before the proactive migration is applied there is nothing stored there to clean up.
+    const unlessNotSetUp = (error: unknown) => { if (!(error instanceof Error && /whatsapp_proactive migration/.test(error.message))) throw error; };
+    await proactive.deleteAllFiles(memory.userId).catch(unlessNotSetUp);
+    await proactive.cancelFollowUps(parsed.data.chatId).catch(unlessNotSetUp);
+    await proactive.removeAudience(parsed.data.chatId).catch(unlessNotSetUp);
     await memory.forget();
     return Response.json({ forgotten: true }, { headers: { "cache-control": "no-store" } });
   } catch (error) {

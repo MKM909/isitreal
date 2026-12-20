@@ -120,7 +120,8 @@ export function formatInvestigationReply(result: {
     messages.push(boundedWhatsAppMessage("One thing to keep in mind: " + limitations.join(" ")));
   }
   if (result.links.some((link) => link.risk === "malicious" || link.risk === "suspicious")) {
-    messages[messages.length - 1] = boundedWhatsAppMessage(`${messages[messages.length - 1]}\n\n${PHISHING_FOLLOW_UP}`);
+    // Its own message, after the findings, so it reads like a friend checking in.
+    messages.push(PHISHING_FOLLOW_UP);
   }
   return messages;
 }

@@ -65,3 +65,14 @@ test("skips replies that name other people", () => {
   assert.equal(mentionsSomeone(["Brian will explain it all"], vocabulary), true);
   assert.equal(mentionsSomeone(["Will explain later"], vocabulary), false);
 });
+
+test("reads a public everyday-dialogue dataset and keeps the easy exchanges", async () => {
+  const { buildExamples, detokenize, parseDialogueLines, pickCasualExamples } = await import("./pipeline");
+  assert.equal(detokenize("Hello , how are you ? I ' m fine . It isn ' t bad"), "Hello, how are you? I'm fine. It isn't bad");
+  const raw = "Hi , how are you ? __eou__ Not bad , thanks . You ? __eou__ Pretty good . __eou__\nWant to grab lunch ? __eou__ Sure , where ? __eou__\nyou know it ' s not bad , pretty sure . __eou__ ok __eou__\nsolo line __eou__";
+  const messages = parseDialogueLines(raw);
+  assert.equal(messages.length, 7);
+  const examples = buildExamples(messages);
+  assert.ok(examples.some((example) => example.reply.join(" ") === "Not bad, thanks. You?"));
+  assert.ok(pickCasualExamples(examples, 2).length <= 2);
+});

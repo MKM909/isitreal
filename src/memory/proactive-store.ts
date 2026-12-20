@@ -27,13 +27,13 @@ export class ProactiveStore {
     const { error } = await this.db.from("whatsapp_followups").insert({
       owner_user_id: ownerId, jid, is_group: jid.endsWith("@g.us"), topic: request.topic.slice(0, 300), due_at: dueAt.toISOString(),
     });
-    if (error) throw new Error("The follow-up could not be scheduled.");
+    if (error) throw storeError(error, "The follow-up could not be scheduled.");
     return true;
   }
 
   async cancelFollowUps(jid: string): Promise<void> {
     const { error } = await this.db.from("whatsapp_followups").update({ status: "cancelled" }).eq("jid", jid).eq("status", "pending");
-    if (error) throw new Error("The chat's pending follow-ups could not be cancelled.");
+    if (error) throw storeError(error, "The chat's pending follow-ups could not be cancelled.");
   }
 
   async pendingTopics(jid: string): Promise<string[]> {
@@ -45,7 +45,7 @@ export class ProactiveStore {
   async claimDue(limit = 5, now = new Date()): Promise<DueFollowUp[]> {
     const { data, error } = await this.db.from("whatsapp_followups").select("id,owner_user_id,jid,is_group,topic,created_at")
       .eq("status", "pending").lte("due_at", now.toISOString()).order("due_at").limit(limit * 2);
-    if (error) throw new Error("Follow-ups are not available. Apply the whatsapp_proactive migration.");
+    if (error) throw storeError(error, "Follow-ups are not available. Apply the whatsapp_proactive migration.");
     const claimed: DueFollowUp[] = [];
     const claimedChats = new Set<string>();
     for (const row of data ?? []) {
@@ -93,7 +93,7 @@ export class ProactiveStore {
       owner_user_id: ownerId, label: file.label, description: file.description, kind: file.kind, mime_type: file.mimeType,
       file_name: file.fileName, public_id: file.publicId, resource_type: file.resourceType, format: file.format, bytes: file.bytes,
     }).select("id").single();
-    if (error || !data) throw new Error("The saved file could not be recorded.");
+    if (error || !data) throw storeError(error, "The saved file could not be recorded.");
     return String(data.id);
   }
 
@@ -101,7 +101,7 @@ export class ProactiveStore {
     const { data, error } = await this.db.from("whatsapp_saved_files")
       .select("id,label,description,kind,mime_type,file_name,public_id,resource_type,format,bytes,created_at")
       .eq("owner_user_id", ownerId).order("created_at", { ascending: false }).range(offset, offset + limit - 1);
-    if (error) throw new Error("Saved files are not available. Apply the whatsapp_proactive migration.");
+    if (error) throw storeError(error, "Saved files are not available. Apply the whatsapp_proactive migration.");
     return (data ?? []).map((row) => ({
       id: String(row.id), label: String(row.label), description: String(row.description ?? ""), kind: String(row.kind),
       mimeType: String(row.mime_type), fileName: String(row.file_name ?? ""), publicId: String(row.public_id),
@@ -115,7 +115,7 @@ export class ProactiveStore {
     if (!file) return null;
     await new CloudinaryFileStore().delete(file);
     const { error } = await this.db.from("whatsapp_saved_files").delete().eq("id", id).eq("owner_user_id", ownerId);
-    if (error) throw new Error("The saved file could not be removed from memory.");
+    if (error) throw storeError(error, "The saved file could not be removed from memory.");
     return file;
   }
 
@@ -133,7 +133,7 @@ export class ProactiveStore {
       await Promise.all(files.slice(offset, offset + 10).map((file) => store.delete(file)));
     }
     const { error } = await this.db.from("whatsapp_saved_files").delete().eq("owner_user_id", ownerId);
-    if (error) throw new Error("The saved files could not be removed from memory.");
+    if (error) throw storeError(error, "The saved files could not be removed from memory.");
     return files.length;
   }
 
@@ -146,7 +146,7 @@ export class ProactiveStore {
 
   async removeAudience(jid: string): Promise<void> {
     const { error } = await this.db.from("whatsapp_status_audience").delete().eq("jid", jid);
-    if (error) throw new Error("The chat could not be removed from Status updates.");
+    if (error) throw storeError(error, "The chat could not be removed from Status updates.");
   }
 
   async audience(limit = 500): Promise<string[]> {
@@ -157,13 +157,13 @@ export class ProactiveStore {
   async recentPosts(days = 10): Promise<StatusPost[]> {
     const { data, error } = await this.db.from("whatsapp_status_posts").select("id,kind,topic,caption,details,posted_at,created_at")
       .in("status", ["posted", "draft"]).gte("created_at", new Date(Date.now() - days * 86_400_000).toISOString()).order("created_at", { ascending: false }).limit(40);
-    if (error) throw new Error("Status posts are not available. Apply the whatsapp_proactive migration.");
+    if (error) throw storeError(error, "Status posts are not available. Apply the whatsapp_proactive migration.");
     return (data ?? []).map(toPost);
   }
 
   async createPost(post: { kind: "alert" | "tip"; topic: string; caption: string; details: Record<string, unknown> }): Promise<string> {
     const { data, error } = await this.db.from("whatsapp_status_posts").insert({ ...post, status: "draft" }).select("id").single();
-    if (error || !data) throw new Error("The Status post could not be saved.");
+    if (error || !data) throw storeError(error, "The Status post could not be saved.");
     return String(data.id);
   }
 
@@ -230,4 +230,10 @@ function toPost(row: Record<string, unknown>): StatusPost {
     id: String(row.id), kind: row.kind as "alert" | "tip", topic: String(row.topic), caption: String(row.caption),
     details: (row.details as Record<string, unknown>) ?? {}, postedAt: row.posted_at ? String(row.posted_at) : null, createdAt: String(row.created_at),
   };
+}
+
+/** A missing table means the whatsapp_proactive migration hasn't been applied yet; say so plainly. */
+function storeError(error: { code?: string; message?: string } | null, message: string): Error {
+  const missing = error && (error.code === "PGRST205" || error.code === "42P01" || /does not exist|could not find the table/i.test(error.message ?? ""));
+  return new Error(missing && !/migration/.test(message) ? `${message} Apply the whatsapp_proactive migration.` : message);
 }

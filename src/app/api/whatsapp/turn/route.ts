@@ -7,7 +7,9 @@ import { isValidServiceBearer, serviceApiError } from "@/lib/service-bearer";
 import { ProactiveStore } from "@/memory/proactive-store";
 import { WhatsAppChatMemory } from "@/memory/whatsapp-memory";
 import { styleGuidanceFor } from "@/style/style-store";
-import { decideConversationTurn } from "@/whatsapp/conversation";
+import { decideConversationTurn, isBareAcknowledgement } from "@/whatsapp/conversation";
+import { isLinkOnly } from "@/agent/investigation";
+import { collectHttpUrls } from "@/whatsapp/message-utils";
 
 const requestSchema = z.object({
   chatId: z.string().trim().min(3).max(200),
@@ -20,18 +22,20 @@ const requestSchema = z.object({
   attachment: z.object({ kind: z.string().max(20), fileName: z.string().max(200).optional(), caption: z.string().max(1_000).optional(), minutesAgo: z.number().int().min(0).max(1_440) }).optional(),
   /** They replied to one of the bot's Status posts. */
   statusReply: z.object({ messageId: z.string().max(200).optional(), quoted: z.string().max(2_000).optional() }).optional(),
+  /** The picture in this message (or one they're asking about), so the model can actually see it. */
+  image: z.object({ mimeType: z.enum(["image/jpeg", "image/png", "image/webp"]), base64: z.string().min(16).max(6_000_000) }).optional(),
   /** A reply the bot already sent without the model (instant greeting): just record both turns. */
   recordReply: z.string().trim().min(1).max(4_000).optional(),
 }).strict();
 
 export const runtime = "nodejs";
-export const maxDuration = 45;
+export const maxDuration = 75;
 
 /** Decides how to answer one WhatsApp DM using the chat's long-term graph memory, and records the turn. */
 export async function POST(request: Request): Promise<Response> {
   if (!isValidServiceBearer(request)) return serviceApiError("UNAUTHORIZED", "A valid service token is required.", 401);
   let body: unknown;
-  try { body = await readJsonLimited(request, 12_000); }
+  try { body = await readJsonLimited(request, 6_100_000); }
   catch (caught) {
     const error = caught instanceof HttpBodyError ? caught : new HttpBodyError(400, "Send a valid JSON request.");
     return serviceApiError("INVALID_BODY", error.message, error.status);
@@ -48,6 +52,11 @@ export async function POST(request: Request): Promise<Response> {
     if (parsed.data.recordReply) {
       await memory.addTurns([{ role: "user", text }, { role: "assistant", text: parsed.data.recordReply }]);
       return Response.json({ recorded: true }, { headers: { "cache-control": "no-store" } });
+    }
+    // In a group, a bare "ok" / "noted" / "👍" needs no answer: real people don't reply to those.
+    if (chatId.endsWith("@g.us") && isBareAcknowledgement(text.replace(/^[^:\n]{1,60}:\s*/, ""))) {
+      after(() => memory.addTurns([{ role: "user", text }]).catch(() => undefined));
+      return Response.json({ action: "ignore", reply: "", claimToCheck: "" }, { headers: { "cache-control": "no-store" } });
     }
     const proactive = new ProactiveStore();
     const statusReply = parsed.data.statusReply;
@@ -67,10 +76,28 @@ export async function POST(request: Request): Promise<Response> {
         ? { kind: statusPost?.kind ?? "post", caption: statusPost?.caption ?? statusReply?.quoted ?? "", details: statusPost ? JSON.stringify(statusPost.details).slice(0, 800) : undefined }
         : undefined,
     };
-    const decision = await decideConversationTurn(new DeepSeekClient({ timeoutMs: 35_000 }), context, text, request.signal);
+    const isGroup = chatId.endsWith("@g.us");
+    const decision = await decideConversationTurn(
+      new DeepSeekClient({ timeoutMs: parsed.data.image ? 60_000 : 35_000 }), context, text, request.signal,
+      { image: parsed.data.image, group: isGroup },
+    );
+    // Just a link (no claim): check exactly the link, not a rephrased question about it.
+    const ownText = isGroup ? text.replace(/^[^:\n]{1,60}:\s*/, "") : text;
+    if (decision.action === "investigate" && isLinkOnly(ownText)) decision.claimToCheck = ownText.trim();
+    // A reply about a link that was never checked here would be a guess: check it instead.
+    // (Links already checked in this chat can be answered from the stored findings.)
+    if (decision.action === "reply") {
+      const checked = context.cases.flatMap((entry) => [entry.submission, ...entry.links.map((link) => link.url)]).join("\n").toLowerCase();
+      const unchecked = collectHttpUrls(text).filter((url) => !checked.includes(url.toLowerCase().replace(/\/$/, "")));
+      if (unchecked.length > 0) {
+        decision.action = "investigate";
+        decision.claimToCheck = text;
+        decision.reply = "";
+      }
+    }
     // Save after the response so the reply isn't held up by memory writes.
     after(() => Promise.all([
-      memory.addTurns(decision.action === "reply" ? [{ role: "user", text }, { role: "assistant", text: decision.reply.replace(/^\s*-{3,}\s*$/gm, "").replace(/\n{2,}/g, "\n").trim() }] : [{ role: "user", text }]),
+      memory.addTurns(decision.action === "reply" && decision.reply ? [{ role: "user", text }, { role: "assistant", text: decision.reply.replace(/^\s*-{3,}\s*$/gm, "").replace(/\n{2,}/g, "\n").trim() }] : [{ role: "user", text }]),
       // A person's private profile facts must not become shared group memory.
       chatId.endsWith("@g.us") ? Promise.resolve() : memory.remember(decision.remember),
       // Proactive check-ins: plan one when they mention something a friend would follow up on.

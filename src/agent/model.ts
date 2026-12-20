@@ -6,6 +6,7 @@ export type ModelPurpose =
   | "research_plan"
   | "whatsapp_followup"
   | "describe_file"
+  | "describe_image"
   | "status_post"
   | "research_answer"
   | "claim_investigator"
