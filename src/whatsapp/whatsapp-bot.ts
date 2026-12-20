@@ -83,6 +83,10 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   let sendTail: Promise<void> = Promise.resolve();
   let lastSentAt = 0;
   const seenMessageIds = new Set<string>();
+  // Counts messages per private chat. When a newer one arrives while Ava is still thinking or typing,
+  // the older reply is dropped (or cut short) and the newer turn answers with everything in view,
+  // like a person who sees your new text and changes what they were about to say.
+  const chatGen = new Map<string, number>();
   // Messages the bot sent, kept so WhatsApp can ask for a re-send when a phone couldn't decrypt one.
   // Without this, people see "Waiting for this message" forever and think the bot never answered.
   const sentMessages = new Map<string, NonNullable<WAMessage["message"]>>();
@@ -263,6 +267,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     }
     // DMs are answered the moment they arrive; group messages are batched on the scan interval.
     if (!isGroupJid(jid)) {
+      chatGen.set(jid, (chatGen.get(jid) ?? 0) + 1);
+      if (chatGen.size > 5_000) chatGen.delete(chatGen.keys().next().value as string);
       void processDirectMessage(socket, jid, message).catch(() => console.warn("A WhatsApp message could not be processed."));
       return;
     }
@@ -409,6 +415,11 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       ? { messageId: replyContext.quotedId, quoted: (replyContext.quotedMessage ? parseWhatsAppMessageContent(replyContext.quotedMessage).text : null) ?? undefined }
       : undefined;
     const wantsSave = !group && Boolean(parsed.text && SAVE_REQUEST.test(parsed.text));
+    const myGen = group ? 0 : (chatGen.get(jid) ?? 0);
+    const superseded = () => !group && (chatGen.get(jid) ?? 0) !== myGen;
+    // Which message they swiped to reply to (WhatsApp "reply"), so a bare "nope" makes sense.
+    const quotedText = !group && !statusReply && replyContext?.quotedMessage ? parseWhatsAppMessageContent(replyContext.quotedMessage).text : null;
+    const quotedFromBot = Boolean(quotedText && isBotAddressedQuote(replyContext!, [socket.user?.id ?? "", socket.user?.lid ?? ""]));
     let text = parsed.text ?? "";
     let checkStarted = false;
     let turnImage: { base64: string; mimeType: "image/jpeg" | "image/png" | "image/webp" } | undefined;
@@ -543,6 +554,18 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               ? `${text}\n\nThe voice note they are asking about says:\n"${transcript.slice(0, 3_000)}"`.slice(0, 8_000)
               : `[Voice note they sent, transcribed]\n${transcript}`.slice(0, 8_000);
           }
+          if (quotedText && text) text = `[Replying to ${quotedFromBot ? "your message" : "this message"}: "${quotedText.replace(/\s+/g, " ").slice(0, 400)}"]\n${text}`;
+          // A burst of quick texts: give them a moment, and if another message is already behind this
+          // one, just note this one; the newest turn answers them together.
+          const plainText = !imageSource && !audioSource && !fileOnly && !statusReply && collectHttpUrls(text).length === 0;
+          if (!group && plainText) {
+            await delay(1_200);
+            if (superseded() && !FORGET_COMMAND.test(text) && !/^\s*!?link\s*\d/i.test(text)) {
+              await callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text, recordOnly: true }).catch(() => undefined);
+              console.info("Held a reply: a newer message arrived, answering them together.");
+              return;
+            }
+          }
           if (statusReply) text = `[They replied to your WhatsApp Status post${statusReply.quoted ? `: "${statusReply.quoted.slice(0, 600)}"` : ""}]\n${text}`;
           if (!group && FORGET_COMMAND.test(text)) {
             await callServiceApi(apiUrl, apiToken, "/api/whatsapp/forget", { chatId: jid });
@@ -579,6 +602,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               ...(attachment && !group ? { attachment } : {}),
               ...(statusReply ? { statusReply } : {}),
               ...(turnImage ? { image: turnImage } : {}),
+              // Private chats: the server notes their message now and the bot records only what it really sends.
+              ...(!group ? { deferReply: true } : {}),
             },
             turnImage ? 75_000 : undefined,
           ).catch(() => null);
@@ -590,12 +615,19 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             }
             if (turn.action === "reply") {
               // Short separate bubbles, the way people text. (The server turns a reply about an unchecked link into a check.)
+              // If they send something new meanwhile, stop: the next turn answers with their new message in view.
               const bubbles = splitBubbles(turn.reply);
+              const sent: string[] = [];
               for (const [index, bubble] of bubbles.entries()) {
+                if (superseded()) break;
                 if (index === 0) await say(bubble);
                 else { answered.push(bubble); showTypingIn(); await sendText(socket, jid, bubble); }
+                sent.push(bubble);
               }
-              console.info("Sent a conversational WhatsApp reply.");
+              if (!group && sent.length) {
+                await callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: "-", recordReply: sent.join("\n"), skipUser: true }).catch(() => undefined);
+              }
+              console.info(sent.length === bubbles.length ? "Sent a conversational WhatsApp reply." : `Cut a reply short (${sent.length}/${bubbles.length}): they sent something new.`);
               return;
             }
             if (turn.action === "save_file" && !group) {

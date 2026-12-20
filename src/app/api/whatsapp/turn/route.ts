@@ -26,6 +26,12 @@ const requestSchema = z.object({
   image: z.object({ mimeType: z.enum(["image/jpeg", "image/png", "image/webp"]), base64: z.string().min(16).max(6_000_000) }).optional(),
   /** A reply the bot already sent without the model (instant greeting): just record both turns. */
   recordReply: z.string().trim().min(1).max(4_000).optional(),
+  /** With recordReply: record only the reply (their message was already recorded). */
+  skipUser: z.boolean().optional(),
+  /** Only note their message (a newer message arrived, so they'll be answered together). */
+  recordOnly: z.boolean().optional(),
+  /** Note their message now; the bot records the reply itself once it has actually sent it. */
+  deferReply: z.boolean().optional(),
 }).strict();
 
 export const runtime = "nodejs";
@@ -50,7 +56,11 @@ export async function POST(request: Request): Promise<Response> {
 
   try {
     if (parsed.data.recordReply) {
-      await memory.addTurns([{ role: "user", text }, { role: "assistant", text: parsed.data.recordReply }]);
+      await memory.addTurns(parsed.data.skipUser ? [{ role: "assistant", text: parsed.data.recordReply }] : [{ role: "user", text }, { role: "assistant", text: parsed.data.recordReply }]);
+      return Response.json({ recorded: true }, { headers: { "cache-control": "no-store" } });
+    }
+    if (parsed.data.recordOnly) {
+      await memory.addTurns([{ role: "user", text }]);
       return Response.json({ recorded: true }, { headers: { "cache-control": "no-store" } });
     }
     // In a group, a bare "ok" / "noted" / "👍" needs no answer: real people don't reply to those.
@@ -67,6 +77,8 @@ export async function POST(request: Request): Promise<Response> {
       proactive.pendingTopics(chatId).catch(() => []),
       statusReply ? (statusReply.messageId ? proactive.postByMessageId(statusReply.messageId) : Promise.resolve(null)).then((post) => post ?? (statusReply.quoted ? null : proactive.latestPost())).catch(() => null) : Promise.resolve(null),
     ]);
+    // Noted before answering, so a message they send while this one is being answered sees it.
+    if (parsed.data.deferReply) await memory.addTurns([{ role: "user", text }]);
     const context = {
       ...loaded, inProgress: parsed.data.inProgress, style,
       attachment: parsed.data.attachment,
@@ -97,7 +109,7 @@ export async function POST(request: Request): Promise<Response> {
     }
     // Save after the response so the reply isn't held up by memory writes.
     after(() => Promise.all([
-      memory.addTurns(decision.action === "reply" && decision.reply ? [{ role: "user", text }, { role: "assistant", text: decision.reply.replace(/^\s*-{3,}\s*$/gm, "").replace(/\n{2,}/g, "\n").trim() }] : [{ role: "user", text }]),
+      parsed.data.deferReply ? Promise.resolve() : memory.addTurns(decision.action === "reply" && decision.reply ? [{ role: "user", text }, { role: "assistant", text: decision.reply.replace(/^\s*-{3,}\s*$/gm, "").replace(/\n{2,}/g, "\n").trim() }] : [{ role: "user", text }]),
       // A person's private profile facts must not become shared group memory.
       chatId.endsWith("@g.us") ? Promise.resolve() : memory.remember(decision.remember),
       // Proactive check-ins: plan one when they mention something a friend would follow up on.
