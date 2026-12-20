@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import { createModelClient } from "@/agent/model-client";
 import { detectScreenshotMime } from "@/agent/screenshot";
-import { CloudinaryFileStore } from "@/lib/cloudinary-files";
+import { CloudinaryFileStore, resourceTypeFor } from "@/lib/cloudinary-files";
 import { serviceApiError } from "@/lib/service-bearer";
 import { parseServiceRequest } from "@/lib/service-route";
 import { ProactiveStore } from "@/memory/proactive-store";
@@ -22,7 +22,15 @@ const requestSchema = z.object({
   caption: z.string().trim().max(1_000).optional(),
   /** Search tags Ava chose from the conversation ("adimola", "friend", "uni"). */
   tags: z.array(z.string().trim().min(1).max(40)).max(10).default([]),
-  dataBase64: z.string().min(8).max(Math.ceil(MAX_SAVED_FILE_BYTES * 1.4)),
+  /** Kept temporarily for older WhatsApp workers during rolling deploys. */
+  dataBase64: z.string().min(8).max(Math.ceil(MAX_SAVED_FILE_BYTES * 1.4)).optional(),
+  /** Metadata for an asset the trusted worker uploaded directly using a one-file Cloudinary ticket. */
+  upload: z.object({
+    publicId: z.string().trim().min(8).max(300),
+    resourceType: z.enum(["image", "video", "raw"]),
+    format: z.string().trim().max(30),
+    bytes: z.number().int().positive().max(MAX_SAVED_FILE_BYTES),
+  }).optional(),
 }).strict();
 
 export const runtime = "nodejs";
@@ -32,9 +40,10 @@ export const maxDuration = 90;
 export async function POST(request: Request): Promise<Response> {
   const data = await parseServiceRequest(request, requestSchema, Math.ceil(MAX_SAVED_FILE_BYTES * 1.4) + 4_000);
   if (data instanceof Response) return data;
-  const bytes = new Uint8Array(Buffer.from(data.dataBase64, "base64"));
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_SAVED_FILE_BYTES) return serviceApiError("FILE_TOO_LARGE", "Files must be 15 MB or smaller.", 413);
-  if (Buffer.from(bytes).toString("base64") !== data.dataBase64) return serviceApiError("INVALID_FILE", "The uploaded file could not be read.", 422);
+  if (Boolean(data.upload) === Boolean(data.dataBase64)) return serviceApiError("INVALID_FILE", "Send either file bytes or an uploaded Cloudinary asset.", 422);
+  let bytes: Uint8Array<ArrayBufferLike> = data.dataBase64 ? new Uint8Array(Buffer.from(data.dataBase64, "base64")) : new Uint8Array();
+  if (data.dataBase64 && (bytes.byteLength === 0 || bytes.byteLength > MAX_SAVED_FILE_BYTES)) return serviceApiError("FILE_TOO_LARGE", "Files must be 15 MB or smaller.", 413);
+  if (data.dataBase64 && Buffer.from(bytes).toString("base64") !== data.dataBase64) return serviceApiError("INVALID_FILE", "The uploaded file could not be read.", 422);
   let cloudinary: CloudinaryFileStore | undefined;
   let uploaded: Awaited<ReturnType<CloudinaryFileStore["upload"]>> | undefined;
   try {
@@ -43,7 +52,17 @@ export async function POST(request: Request): Promise<Response> {
     const fileName = fileNameFor(data.label, data.mimeType, data.fileName);
     const extension = /\.[a-z0-9]{1,5}$/i.exec(fileName)?.[0] ?? "";
     cloudinary = new CloudinaryFileStore();
-    uploaded = await cloudinary.upload(bytes, data.mimeType, `isitreal-files/${memory.userId}/${randomUUID()}${kind === "document" ? extension : ""}`, fileName);
+    if (data.upload) {
+      if (!data.upload.publicId.startsWith(`isitreal-files/${memory.userId}/`) || data.upload.publicId.includes("..")
+        || data.upload.resourceType !== resourceTypeFor(data.mimeType)) {
+        return serviceApiError("INVALID_FILE", "The uploaded file does not belong to this chat.", 422);
+      }
+      uploaded = data.upload;
+      bytes = await cloudinary.download(uploaded, MAX_SAVED_FILE_BYTES);
+      if (bytes.byteLength !== uploaded.bytes) throw new Error("Cloudinary's stored file size did not match the upload receipt.");
+    } else {
+      uploaded = await cloudinary.upload(bytes, data.mimeType, `isitreal-files/${memory.userId}/${randomUUID()}${kind === "document" ? extension : ""}`, fileName);
+    }
     // A one-line description of photos, so "send me the picture of the receipt" finds it later.
     const imageMime = kind === "image" ? detectScreenshotMime(bytes) : null;
     const description = imageMime ? await createModelClient({ timeoutMs: 25_000 }).generateText({

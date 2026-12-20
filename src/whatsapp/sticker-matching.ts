@@ -23,3 +23,26 @@ export function scoreStickerMatch(wantedMood: string, mood: string, description 
   if (terms.some((term) => candidate.includes(term))) return 2;
   return terms.some((term) => `${description} ${useWhen}`.toLowerCase().includes(term)) ? 1 : 0;
 }
+
+export interface StickerCandidate {
+  id: string;
+  mood: string;
+  description: string;
+  useWhen: string;
+  uses?: number;
+}
+
+/** Chooses the best relevant sticker, rotating away from recently used IDs when possible. */
+export function selectStickerCandidate<T extends StickerCandidate>(
+  wantedMood: string,
+  candidates: T[],
+  recentlyUsedIds: readonly string[] = [],
+): T | undefined {
+  const matches = candidates
+    .map((candidate) => ({ candidate, score: scoreStickerMatch(wantedMood, candidate.mood, candidate.description, candidate.useWhen) }))
+    .filter((entry) => entry.score > 0);
+  const notRecent = matches.filter(({ candidate }) => !recentlyUsedIds.includes(candidate.id));
+  const pool = notRecent.length ? notRecent : matches;
+  return pool.sort((left, right) => right.score - left.score
+    || (left.candidate.uses ?? 0) - (right.candidate.uses ?? 0))[0]?.candidate;
+}

@@ -82,7 +82,7 @@ export async function POST(request: Request): Promise<Response> {
     const speakerMemory = isGroupChat && parsed.data.speaker
       ? await WhatsAppChatMemory.open(parsed.data.speaker.id, parsed.data.speaker.aliases).catch(() => null)
       : null;
-    const [loaded, style, savedFiles, pendingFollowUps, statusPost, speakerRecall, speakerFiles, stickerMoods] = await Promise.all([
+    const [loaded, style, savedFiles, pendingFollowUps, statusPost, speakerRecall, speakerFiles, stickerOptions] = await Promise.all([
       memory.loadContext(text),
       styleGuidanceFor(text).catch(() => undefined),
       proactive.listFiles(memory.userId, 30).catch(() => []),
@@ -90,7 +90,7 @@ export async function POST(request: Request): Promise<Response> {
       statusReply ? (statusReply.messageId ? proactive.postByMessageId(statusReply.messageId) : Promise.resolve(null)).then((post) => post ?? (statusReply.quoted ? null : proactive.latestPost())).catch(() => null) : Promise.resolve(null),
       speakerMemory ? speakerMemory.recall(text).catch(() => null) : Promise.resolve(null),
       speakerMemory ? proactive.listFiles(speakerMemory.userId, 30).catch(() => []) : Promise.resolve([]),
-      new StickerStore().moods().catch(() => [] as string[]),
+      new StickerStore().catalog().catch(() => [] as Array<{ mood: string; description: string; useWhen: string }>),
     ]);
     // Their texting style, learned a little more with every message (DMs, or the speaker in a group).
     const toneOwner = isGroupChat ? speakerMemory : memory;
@@ -104,7 +104,7 @@ export async function POST(request: Request): Promise<Response> {
       attachment: parsed.data.attachment,
       savedFiles: savedFiles.map((file) => `${file.label} (${file.kind}, ${file.createdAt.slice(0, 10)})`),
       pendingFollowUps,
-      stickerMoods,
+      stickerOptions,
       tone: describeTone(tone) || undefined,
       speaker: speakerRecall ? { ...speakerRecall, files: speakerFiles.map((file) => `${file.label} (${file.kind})`) } : undefined,
       statusPost: statusPost || statusReply?.quoted

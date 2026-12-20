@@ -15,6 +15,15 @@ test("prompt includes remembered facts, past checks and recent turns", () => {
   assert.match(prompt, /New user message:\nwhy\?/);
 });
 
+test("prompt gives Ava visual sticker descriptions and use cases, not just broad moods", () => {
+  const prompt = buildConversationPrompt({
+    facts: [], cases: [], turns: [],
+    stickerOptions: [{ mood: "side-eye", description: "A cartoon woman raises one eyebrow and looks unimpressed", useWhen: "A playful tease, not a serious complaint" }],
+  }, "that was a funny one");
+  assert.match(prompt, /A cartoon woman raises one eyebrow/);
+  assert.match(prompt, /A playful tease, not a serious complaint/);
+});
+
 test("dashboard voice settings reach both ordinary and investigation reply prompts", async () => {
   const context = {
     facts: [], cases: [], turns: [],

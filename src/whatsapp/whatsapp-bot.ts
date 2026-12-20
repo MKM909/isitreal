@@ -27,6 +27,7 @@ import { randomUUID } from "node:crypto";
 import { selectWhatsAppWebVersion } from "./wa-version";
 import { KeyedWorkQueue } from "./keyed-work-queue";
 import { ActiveDmInboxWork, DurableDmInbox } from "./dm-inbox";
+import { isClearSavedFileRequest, isExplicitFileResend, needsFileClarification, RecentFileDeliveryTracker, shouldPauseAfterBackgroundWork } from "./file-delivery";
 
 const MAX_QUEUED_MESSAGES = 20;
 const MIN_OUTBOUND_INTERVAL_MS = 2_500;
@@ -125,7 +126,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   // each other, so several people get answered at the same time.
   const lastSentIn = new Map<string, number>();
   const chatSendTails = new Map<string, Promise<void>>();
-  const paced = (jid: string, send: () => Promise<void>): Promise<void> => {
+  const paced = <T>(jid: string, send: () => Promise<T>): Promise<T> => {
     const task = (chatSendTails.get(jid) ?? Promise.resolve()).then(async () => {
       const waitMs = Math.max(0, MIN_OUTBOUND_INTERVAL_MS - (Date.now() - (lastSentIn.get(jid) ?? 0)));
       if (waitMs) await delay(waitMs);
@@ -137,11 +138,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       });
       sendTail = slot.catch(() => undefined);
       await slot;
-      await send();
+      const result = await send();
       lastSentIn.set(jid, Date.now());
       if (lastSentIn.size > 2_000) lastSentIn.delete(lastSentIn.keys().next().value as string);
+      return result;
     });
-    const tail = task.catch(() => undefined);
+    const tail = task.then(() => undefined, () => undefined);
     chatSendTails.set(jid, tail);
     void tail.then(() => { if (chatSendTails.get(jid) === tail) chatSendTails.delete(jid); });
     return task;
@@ -271,14 +273,21 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   };
 
   /** Sends a photo or file back, through the same paced outbound queue as text. */
-  const sendMedia = (socket: WASocket, jid: string, content: AnyMessageContent, quoted?: WAMessage): Promise<void> => {
-    return paced(jid, async () => { rememberSent(await socket.sendMessage(jid, content, quoted ? { quoted } : undefined)); });
+  const sendMedia = (socket: WASocket, jid: string, content: AnyMessageContent, quoted?: WAMessage): Promise<WAMessage | undefined> => {
+    return paced(jid, async () => {
+      const sent = await socket.sendMessage(jid, content, quoted ? { quoted } : undefined);
+      rememberSent(sent);
+      return sent;
+    });
   };
   // The latest photo or file each person sent privately, so "save that" a moment later works.
   type RecentMedia = NonNullable<ReturnType<typeof findMediaMessage>> & { message: WAMessage; at: number; seen?: { base64: string; mimeType: "image/jpeg" | "image/png" | "image/webp" } };
   const recentMedia = new Map<string, RecentMedia>();
   const RECENT_MEDIA_MS = 30 * 60_000;
   const MAX_SAVE_BYTES = 15 * 1024 * 1024;
+  const fileDeliveries = new RecentFileDeliveryTracker<WAMessage>();
+  const activeFileWork = new Map<string, number>();
+  const recentStickerIds = new Map<string, string[]>();
 
   // Loop breaker: two bots (or one very chatty person) can keep a group thread going forever.
   // A lively conversation can pass four turns quickly; only 12 replies to one person in 3m
@@ -511,7 +520,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       // Sticker review runs inside the ordered chat lane; a slow review cannot let a later reply pass it.
       const groupSticker = Boolean(findStickerMessage(message.message) && !own.trim());
       const finalText = groupSticker ? `${windowNote}${recentThread(jid)}[They sent a sticker: a sticker]` : text;
-      void queueDirectMessage(socket, jid, message, { sender, name: displayNameForModel(message.pushName), text: finalText, image, audio: quotedAudio, tagged: tagged.map(({ name, jid: taggedJid }) => ({ name, jid: taggedJid })), addressed: addressed || followingUp, sticker: groupSticker });
+      void queueDirectMessage(socket, jid, message, { sender, name: displayNameForModel(message.pushName), text: finalText, fileRequestText: said, image, audio: quotedAudio, tagged: tagged.map(({ name, jid: taggedJid }) => ({ name, jid: taggedJid })), addressed: addressed || followingUp, sticker: groupSticker });
       return;
     }
     // Stickers in groups grow Ava's library (reviewed first); they never get a reply on their own.
@@ -564,11 +573,37 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     const bytes = await downloadMediaMessage(media.message, "buffer", {}, { logger: pino({ level: "silent" }), reuploadRequest: socket.updateMediaMessage }).catch(() => null);
     if (!bytes) { await say("Sorry, I couldn't download that one. Could you send it again?"); return; }
     if (bytes.byteLength > MAX_SAVE_BYTES) { await say("That file is too big for me to keep (15 MB is the limit). Could you send a smaller one?"); return; }
-    const saved = await callServiceApi<{ label: string }>(apiUrl, apiToken, "/api/whatsapp/files/save", {
-      chatId: jid, aliases, label: label.slice(0, 120), tags, mimeType: media.mimeType, fileName: media.fileName, caption: media.caption, dataBase64: bytes.toString("base64"),
-    }, 120_000).catch(() => null);
+    let saved: { label: string } | null = null;
+    try {
+      const fileName = media.fileName || label;
+      const ticket = await callServiceApi<{
+        uploadUrl: string; resourceType: "image" | "video" | "raw"; publicId: string; fields: Record<string, string>;
+      }>(apiUrl, apiToken, "/api/whatsapp/files/upload-ticket", {
+        chatId: jid, aliases, label: label.slice(0, 120), mimeType: media.mimeType, fileName,
+      });
+      const uploadUrl = new URL(ticket.uploadUrl);
+      if (uploadUrl.protocol !== "https:" || uploadUrl.hostname !== "api.cloudinary.com") throw new Error("The private upload address was invalid.");
+      const form = new FormData();
+      form.append("file", new Blob([Uint8Array.from(bytes)], { type: media.mimeType }), fileName);
+      for (const [key, value] of Object.entries(ticket.fields)) form.append(key, value);
+      const uploadResponse = await fetch(uploadUrl, { method: "POST", body: form, signal: AbortSignal.timeout(60_000) });
+      const uploadBody = await uploadResponse.json().catch(() => ({})) as Record<string, unknown>;
+      if (!uploadResponse.ok || uploadBody.type !== "authenticated" || uploadBody.public_id !== ticket.publicId
+        || uploadBody.resource_type !== ticket.resourceType || typeof uploadBody.bytes !== "number") {
+        throw new Error("Cloudinary did not confirm the private file upload.");
+      }
+      saved = await callServiceApi<{ label: string }>(apiUrl, apiToken, "/api/whatsapp/files/save", {
+        chatId: jid, aliases, label: label.slice(0, 120), tags, mimeType: media.mimeType, fileName, caption: media.caption,
+        upload: {
+          publicId: ticket.publicId, resourceType: ticket.resourceType,
+          format: typeof uploadBody.format === "string" ? uploadBody.format : "", bytes: uploadBody.bytes,
+        },
+      }, 120_000);
+    } catch (error) {
+      console.warn(`A WhatsApp file could not be saved: ${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}`);
+    }
     if (!saved) { await say("Sorry, I couldn't save it just now. Try again in a minute?"); return; }
-    recentMedia.delete(mediaKey);
+    if (recentMedia.get(mediaKey) === media) recentMedia.delete(mediaKey);
     await say(`Kept it as "${saved.label}". Just ask me for it whenever you need it.`);
     console.info(`Saved a WhatsApp ${media.kind} for someone.`);
   };
@@ -700,9 +735,14 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
 
   /** Sends one of Ava's approved stickers for a mood (quietly does nothing if there isn't one). */
   const sendSticker = async (socket: WASocket, jid: string, mood: string, quoted?: WAMessage): Promise<boolean> => {
-    const picked = await callServiceApi<{ sticker: { mood: string; dataBase64: string } | null }>(apiUrl, apiToken, "/api/whatsapp/stickers/pick", { mood: mood.slice(0, 60) }).catch(() => null);
+    const recent = recentStickerIds.get(jid) ?? [];
+    const picked = await callServiceApi<{ sticker: { id: string; mood: string; dataBase64: string } | null }>(apiUrl, apiToken, "/api/whatsapp/stickers/pick", {
+      mood: mood.slice(0, 60), recentlyUsedIds: recent,
+    }).catch(() => null);
     if (!picked?.sticker) { console.info(`No sticker in the library for "${mood.slice(0, 30)}".`); return false; }
     await sendMedia(socket, jid, { sticker: Buffer.from(picked.sticker.dataBase64, "base64") }, quoted);
+    recentStickerIds.set(jid, [...recent.filter((id) => id !== picked.sticker!.id), picked.sticker.id].slice(-5));
+    if (recentStickerIds.size > 2_000) recentStickerIds.delete(recentStickerIds.keys().next().value as string);
     console.info(`Sent a sticker (${picked.sticker.mood}).`);
     return true;
   };
@@ -763,9 +803,31 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     return note;
   };
 
-  /** Finds the files someone saved and sends them back (or lists them). */
-  const sendSavedFiles = async (socket: WASocket, jid: string, aliases: string[], query: string, say: (text: string) => Promise<void>, sendTo = jid, quoted?: WAMessage): Promise<void> => {
-    const found = await findFiles(jid, aliases, query);
+  const recordAssistantTurn = (owner: string, aliases: string[], reply: string): void => {
+    void callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", {
+      chatId: owner, aliases, text: "-", recordReply: reply.slice(0, 4_000), skipUser: true,
+    }).catch(() => undefined);
+  };
+
+  const notifySavedFileInChat = (socket: WASocket, sendTo: string, text: string, quoted: WAMessage | undefined, mentionTarget?: string): Promise<void> => {
+    const reply = mentionTarget ? `${mentionTag(mentionTarget)} ${text}` : text;
+    return sendText(socket, sendTo, reply, quoted, mentionTarget ? [mentionTarget] : undefined);
+  };
+
+  /** Finds and sends a saved file. The caller runs this outside the ordered conversation queue. */
+  const sendSavedFiles = async (
+    socket: WASocket,
+    jid: string,
+    aliases: string[],
+    query: string,
+    say: (text: string) => Promise<void>,
+    sendTo = jid,
+    quoted?: WAMessage,
+    mentionTarget?: string,
+    knownFound?: FoundFiles,
+    explicitResend = false,
+  ): Promise<void> => {
+    const found = knownFound ?? await findFiles(jid, aliases, query);
     if (!found) { await say("Sorry, I can't reach your saved files right now. Try again in a minute?"); return; }
     if (found.total === 0) { await say("You haven't asked me to keep anything yet. Send me a photo or file and say \"keep this\"."); return; }
     const list = (files: typeof found.files) => files.map((file) => `• ${file.label} (${file.kind}, ${file.savedAt})`).join("\n");
@@ -774,29 +836,126 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       await say(`I couldn't find that one. Here's what I've kept for you:\n${list(all?.files ?? [])}`);
       return;
     }
-    if (found.listing || found.files.length > 3) {
+    if (found.listing || found.files.length > 3 || needsFileClarification(query, found.files.length)) {
       await say(`Here's what I've kept for you:\n${list(found.files)}\n\nTell me which one you want.`);
       return;
     }
+    let sentCount = 0;
     for (const file of found.files) {
-      const data = await callServiceApi<{ label: string; kind: string; mimeType: string; fileName: string; dataBase64: string }>(
-        apiUrl, apiToken, "/api/whatsapp/files/get", { chatId: jid, aliases, id: file.id }, 120_000,
-      ).catch(() => null);
-      if (!data) { await say(`Sorry, I couldn't fetch "${file.label}" just now.`); continue; }
-      const buffer = Buffer.from(data.dataBase64, "base64");
-      await sendMedia(socket, sendTo, data.kind === "image" ? { image: buffer, caption: data.label }
-        : data.kind === "video" ? { video: buffer, caption: data.label }
-        : data.kind === "audio" ? { audio: buffer, mimetype: data.mimeType }
-        : { document: buffer, mimetype: data.mimeType, fileName: data.fileName, caption: data.label }, quoted);
+      const deliveryKey = `${jid}|${sendTo}|${file.id}`;
+      const started = fileDeliveries.begin(deliveryKey, explicitResend);
+      if (started.state === "pending") {
+        await notifySavedFileInChat(socket, sendTo, "I'm already getting that one for you; it's on the way.", quoted, mentionTarget);
+        continue;
+      }
+      if (started.state === "recent") {
+        await notifySavedFileInChat(socket, sendTo, "I sent that just above.", started.value, mentionTarget);
+        recordAssistantTurn(jid, aliases, `(They asked about the saved file "${file.label}" again; I pointed them to the one I had just sent instead of sending a duplicate.)`);
+        if (sendTo !== jid) recordAssistantTurn(sendTo, [], `They asked about their saved file "${file.label}" again; I pointed them to the file already sent in this group.`);
+        continue;
+      }
+      try {
+        const data = await callServiceApi<{ label: string; kind: string; mimeType: string; fileName: string; downloadUrl: string }>(
+          apiUrl, apiToken, "/api/whatsapp/files/get", { chatId: jid, aliases, id: file.id, delivery: "signed-url" }, 120_000,
+        ).catch(() => null);
+        if (!data) { fileDeliveries.fail(deliveryKey); await say(`Sorry, I couldn't fetch "${file.label}" just now.`); continue; }
+        const downloadUrl = new URL(data.downloadUrl);
+        if (downloadUrl.protocol !== "https:" || downloadUrl.hostname !== "api.cloudinary.com") throw new Error("The private download address was invalid.");
+        const downloadResponse = await fetch(downloadUrl, { signal: AbortSignal.timeout(60_000) });
+        if (!downloadResponse.ok) throw new Error(`Cloudinary file download returned HTTP ${downloadResponse.status}.`);
+        const contentLength = Number(downloadResponse.headers.get("content-length") ?? 0);
+        if (contentLength > MAX_SAVE_BYTES) throw new Error("The saved file is too large to send.");
+        const buffer = Buffer.from(await downloadResponse.arrayBuffer());
+        if (buffer.byteLength > MAX_SAVE_BYTES) throw new Error("The saved file is too large to send.");
+        const sent = await sendMedia(socket, sendTo, data.kind === "image" ? { image: buffer, caption: data.label }
+          : data.kind === "video" ? { video: buffer, caption: data.label }
+          : data.kind === "audio" ? { audio: buffer, mimetype: data.mimeType }
+          : { document: buffer, mimetype: data.mimeType, fileName: data.fileName, caption: data.label }, quoted);
+        if (!sent) { fileDeliveries.fail(deliveryKey); continue; }
+        fileDeliveries.complete(deliveryKey, sent);
+        sentCount += 1;
+        if (mentionTarget) {
+          await notifySavedFileInChat(socket, sendTo, "Here it is.", sent, mentionTarget)
+            .catch(() => console.warn("The group mention after a saved file did not send."));
+        }
+        recordAssistantTurn(jid, aliases, `(I sent their saved file "${data.label}" to this chat.)`);
+        if (sendTo !== jid) recordAssistantTurn(sendTo, [], `I sent the saved file "${data.label}" in this group.`);
+      } catch (error) {
+        fileDeliveries.fail(deliveryKey);
+        console.warn(`A saved WhatsApp file could not be sent: ${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}`);
+        await say(`Sorry, I couldn't send "${file.label}" just now.`);
+      }
     }
-    console.info(`Sent ${found.files.length} saved file(s) back.`);
+    if (sentCount) console.info(`Sent ${sentCount} saved file(s) back.`);
   };
+
+  const runFileTask = (
+    socket: WASocket,
+    chatJid: string,
+    work: () => Promise<void>,
+    onError: (error: unknown) => Promise<void>,
+  ): void => {
+    activeFileWork.set(chatJid, (activeFileWork.get(chatJid) ?? 0) + 1);
+    const showTyping = () => { void socket.sendPresenceUpdate("composing", chatJid).catch(() => undefined); };
+    showTyping();
+    const typingTimer = setInterval(showTyping, 8_000);
+    void work().catch(async (error) => {
+      try { await onError(error); }
+      catch { console.warn("A WhatsApp background task could not send its fallback reply."); }
+    })
+      .finally(() => {
+        clearInterval(typingTimer);
+        const count = (activeFileWork.get(chatJid) ?? 1) - 1;
+        if (count > 0) activeFileWork.set(chatJid, count);
+        else {
+          activeFileWork.delete(chatJid);
+          if (shouldPauseAfterBackgroundWork(chatWork.get(chatJid) ?? 0, activeChecks.get(chatJid)?.length ?? 0, 0)) {
+            void socket.sendPresenceUpdate("paused", chatJid).catch(() => undefined);
+          }
+        }
+        void socket.sendPresenceUpdate("available").catch(() => undefined);
+      });
+  };
+
+  const startSavedFileRetrieval = (
+    socket: WASocket,
+    owner: string,
+    aliases: string[],
+    query: string,
+    say: (text: string) => Promise<void>,
+    sendTo: string,
+    quoted: WAMessage,
+    mentionTarget?: string,
+    knownFound?: FoundFiles,
+    explicitResend = false,
+  ): void => runFileTask(socket, sendTo,
+    () => sendSavedFiles(socket, owner, aliases, query, say, sendTo, quoted, mentionTarget, knownFound, explicitResend),
+    async (error) => {
+      console.warn(`Saved WhatsApp file retrieval failed: ${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}`);
+      await say("Sorry, I couldn't get that file just now. Try again in a minute?");
+    });
+
+  const startSavedFileUpload = (
+    socket: WASocket,
+    owner: string,
+    aliases: string[],
+    label: string,
+    say: (text: string) => Promise<void>,
+    tags: string[],
+    mediaKey: string,
+    chatJid: string,
+  ): void => runFileTask(socket, chatJid,
+    () => saveRecentFile(socket, owner, aliases, label, say, tags, mediaKey),
+    async (error) => {
+      console.warn(`Saved WhatsApp file upload failed: ${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}`);
+      await say("Sorry, I couldn't save that file just now. Try again in a minute?");
+    });
 
   const processDirectMessage = async (
     socket: WASocket,
     jid: string,
     message: WAMessage,
-    group?: { sender?: string; name: string; text: string; image?: WAMessage; audio?: WAMessage; tagged?: Array<{ name: string; jid: string }>; addressed?: boolean; sticker?: boolean },
+    group?: { sender?: string; name: string; text: string; fileRequestText?: string; image?: WAMessage; audio?: WAMessage; tagged?: Array<{ name: string; jid: string }>; addressed?: boolean; sticker?: boolean },
     inboxKey?: string,
   ): Promise<"complete" | "checking" | "retry"> => {
     const parsed = group ? { text: group.text, isImage: false } : parseWhatsAppMessageContent(message.message);
@@ -861,7 +1020,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       const finalAnswer = answered.filter((line) => !CHECK_ACKS.has(line)).join(" ");
       if (group && finalAnswer) noteForPerson(socket, jid, message, `They asked: "${text.slice(0, 1_500)}". You replied: "${finalAnswer.slice(0, 1_500)}"`);
       // Another message in this chat may still be in hand: then "typing…" stays on.
-      if (!activeChecks.get(jid)?.length && (chatWork.get(jid) ?? 0) <= 1) void socket.sendPresenceUpdate("paused", jid).catch(() => undefined);
+      if (!activeChecks.get(jid)?.length && (chatWork.get(jid) ?? 0) <= 1 && !activeFileWork.has(jid)) void socket.sendPresenceUpdate("paused", jid).catch(() => undefined);
       void socket.sendPresenceUpdate("available").catch(() => undefined);
       console.info(`Answered a WhatsApp ${group ? "group mention" : "DM"} in ${Math.round((Date.now() - startedAt) / 1_000)}s.`);
     };
@@ -1052,8 +1211,24 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             console.info("Skipped a group message: replied to the same person too often just now.");
             return;
           }
-          const turn = await callServiceApi<{ action: "reply" | "investigate" | "search" | "save_file" | "get_file" | "rename_file" | "delete_file" | "message_contact" | "ignore"; reply: string; claimToCheck: string; sticker?: string; react?: string; firstContact?: boolean; settings?: { region: string; language: string } }>(
-            apiUrl, apiToken, "/api/whatsapp/turn", {
+          type TurnResult = { action: "reply" | "investigate" | "search" | "save_file" | "get_file" | "rename_file" | "delete_file" | "message_contact" | "ignore"; reply: string; claimToCheck: string; sticker?: string; react?: string; firstContact?: boolean; settings?: { region: string; language: string } };
+          let fastFileMatch: FoundFiles | undefined;
+          let turn: TurnResult | null = null;
+          // Clear retrieval requests use a scoped file search first rather than waiting for a full chat-model turn.
+          // Ambiguous requests still go through the model and its conversation context.
+          const currentUserText = group ? group.fileRequestText ?? "" : parsed.text ?? "";
+          if (isClearSavedFileRequest(currentUserText)) {
+            const ownerIds = group ? speakerIds : [jid, ...aliases];
+            if (ownerIds.length) {
+              const found = await findFiles(ownerIds[0]!, ownerIds.slice(1), currentUserText);
+              if (found && !found.listing && found.files.length === 1) {
+                fastFileMatch = found;
+                turn = { action: "get_file", reply: "", claimToCheck: currentUserText };
+              }
+            }
+          }
+          if (!turn) {
+            turn = await callServiceApi<TurnResult>(apiUrl, apiToken, "/api/whatsapp/turn", {
               chatId: jid,
               aliases,
               text: group ? `${group.name}: ${text}` : text,
@@ -1066,9 +1241,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               // Groups: who is speaking, so their own memory and files can help them (and only them).
               ...(group && speakerIds.length ? { speaker: { id: speakerIds[0], aliases: speakerIds.slice(1, 5) } } : {}),
               ...(group?.addressed ? { addressed: true } : {}),
-            },
-            turnImage ? 75_000 : undefined,
-          ).catch(() => null);
+            }, turnImage ? 75_000 : undefined).catch(() => null);
+          }
           if (turn) {
             checkSettings = turn.settings;
             // First time they message Ava: after her answer (or once a check finishes), say what she can do.
@@ -1089,7 +1263,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             if (turn.action === "ignore" && turn.sticker) {
               const sent = await sendSticker(socket, jid, turn.sticker, message);
               if (!sent && !group) await say("😄");
-              if (sent && !group) directHandled = true;
+              if (sent) {
+                if (!group) directHandled = true;
+                void callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", {
+                  chatId: jid, aliases, text: "-", recordReply: `[Sent a ${turn.sticker} sticker]`, skipUser: true,
+                }).catch(() => undefined);
+              }
               return;
             }
             if (turn.action === "ignore" || (turn.action === "reply" && !turn.reply && !turn.sticker)) {
@@ -1110,11 +1289,14 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
                 sent.push(bubble);
               }
               if (!group && sent.length) {
-                await callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: "-", recordReply: sent.join("\n"), skipUser: true }).catch(() => undefined);
+                await callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", {
+                  chatId: jid, aliases, text: "-", recordReply: `${sent.join("\n")}${turn.sticker ? `\n[Sent a ${turn.sticker} sticker]` : ""}`, skipUser: true,
+                }).catch(() => undefined);
               }
               if (turn.sticker && sent.length === bubbles.length) {
-                await sendSticker(socket, jid, turn.sticker, message).catch(() => undefined);
+                const stickerSent = await sendSticker(socket, jid, turn.sticker, message).catch(() => false);
                 if (!group) directHandled = true;
+                else if (stickerSent) recordAssistantTurn(jid, [], `[Sent a ${turn.sticker} sticker]`);
               }
               console.info(sent.length === bubbles.length ? "Sent a conversational WhatsApp reply." : `Cut a reply short (${sent.length}/${bubbles.length}): they sent something new.`);
               return;
@@ -1122,19 +1304,32 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             if (turn.action === "save_file") {
               const [label, tags = ""] = (turn.claimToCheck || media?.caption || "file").split(/\s*\|\s*/, 2);
               // In a group the file is kept for the person who asked, in their own private files.
-              if (group) { if (speakerIds.length) await saveRecentFile(socket, speakerIds[0]!, speakerIds.slice(1), label || "file", say, splitTags(tags), `${jid}|${bareUserId(group.sender ?? "")}`); }
-              else await saveRecentFile(socket, jid, aliases, label || "file", say, splitTags(tags));
-              if (!group) directHandled = true;
+              await say("I'll keep that for you.");
+              if (group) {
+                if (speakerIds.length) startSavedFileUpload(socket, speakerIds[0]!, speakerIds.slice(1), label || "file", say,
+                  splitTags(tags), `${jid}|${bareUserId(group.sender ?? "")}`, jid);
+              } else {
+                directHandled = true;
+                startSavedFileUpload(socket, jid, aliases, label || "file", say, splitTags(tags), jid, jid);
+              }
               return;
             }
             if (turn.action === "get_file") {
               // In a group: only the speaker's own files, sent there because they asked just now.
-              if (group) {
-                if (speakerIds.length) await sendSavedFiles(socket, speakerIds[0]!, speakerIds.slice(1), turn.claimToCheck || "all", say, jid, message);
+              const ownerIds = group ? speakerIds : [jid, ...aliases];
+              if (!ownerIds.length) { await say("I couldn't match this chat to saved files."); return; }
+              await say("Lemme pull that up for you.");
+              if (!group) directHandled = true;
+              if (fastFileMatch) {
+                void callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", {
+                  chatId: jid, aliases, text: group ? `${group.name}: ${text}` : text, recordReply: "Lemme pull that up for you.",
+                }).catch(() => undefined);
               } else {
-                await sendSavedFiles(socket, jid, aliases, turn.claimToCheck || "all", say, jid, message);
-                directHandled = true;
+                recordAssistantTurn(ownerIds[0]!, ownerIds.slice(1), "Lemme pull that up for you.");
+                recordAssistantTurn(jid, [], "Lemme pull that up for you.");
               }
+              startSavedFileRetrieval(socket, ownerIds[0]!, ownerIds.slice(1), turn.claimToCheck || "all", say, jid, message,
+                group ? ownerIds[0] : undefined, fastFileMatch, isExplicitFileResend(currentUserText));
               return;
             }
             if (turn.action === "message_contact") {
@@ -1201,7 +1396,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     socket: WASocket,
     jid: string,
     message: WAMessage,
-    group?: { sender?: string; name: string; text: string; image?: WAMessage; audio?: WAMessage; tagged?: Array<{ name: string; jid: string }>; addressed?: boolean; sticker?: boolean },
+    group?: { sender?: string; name: string; text: string; fileRequestText?: string; image?: WAMessage; audio?: WAMessage; tagged?: Array<{ name: string; jid: string }>; addressed?: boolean; sticker?: boolean },
     inboxKey?: string,
   ): boolean => {
     if (inboxKey && activeInboxWork.has(inboxKey)) return true;
@@ -1217,6 +1412,17 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       if (inboxKey && dmInbox) await dmInbox.noteAttempt(inboxKey).catch((error: unknown) => {
         console.warn(`WhatsApp DM recovery attempt could not be recorded: ${error instanceof Error ? error.message.slice(0, 140) : "unknown error"}`);
       });
+      // Sticker review can involve a media download and a vision call. Let later group messages
+      // use the conversation lane while Ava keeps showing typing for this quoted sticker reply.
+      if (group?.sticker && !inboxKey) {
+        runFileTask(socket, jid,
+          async () => { await processDirectMessage(socket, jid, message, group); },
+          async (error) => {
+            console.warn(`A WhatsApp group sticker reply failed: ${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}`);
+            await sendText(socket, jid, "I saw that sticker 😄", message).catch(() => undefined);
+          });
+        return "complete" as const;
+      }
       try {
         return await processDirectMessage(socket, jid, message, group, inboxKey);
       } catch (error) {
@@ -1254,7 +1460,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         if (work > 0) chatWork.set(jid, work);
         else {
           chatWork.delete(jid);
-          if (!activeChecks.get(jid)?.length) void socket.sendPresenceUpdate("paused", jid).catch(() => undefined);
+          if (!activeChecks.get(jid)?.length && !activeFileWork.has(jid)) void socket.sendPresenceUpdate("paused", jid).catch(() => undefined);
         }
       });
     return true;

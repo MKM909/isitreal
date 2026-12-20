@@ -1,6 +1,6 @@
 import "server-only";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { scoreStickerMatch } from "@/whatsapp/sticker-matching";
+import { selectStickerCandidate } from "@/whatsapp/sticker-matching";
 
 type AdminClient = ReturnType<typeof createSupabaseAdminClient>;
 export interface StickerRow { id: string; status: "approved" | "rejected"; mood: string; description: string; useWhen: string; publicId: string | null; format: string }
@@ -36,25 +36,32 @@ export class StickerStore {
     if (error) throw new Error("The sticker could not be recorded.");
   }
 
-  /** Moods Ava can send, most common first. */
-  async moods(limit = 25): Promise<string[]> {
-    const { data } = await this.db.from("whatsapp_stickers").select("mood").eq("status", "approved").limit(MAX_LIBRARY);
-    const counts = new Map<string, number>();
-    for (const row of data ?? []) counts.set(String(row.mood), (counts.get(String(row.mood)) ?? 0) + 1);
-    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([mood]) => mood);
+  /** Refreshes the meaning metadata of an already-approved sticker without replacing its asset or safety status. */
+  async updateDescription(sha256: string, update: { mood: string; description: string; useWhen: string }): Promise<void> {
+    const { error } = await this.db.from("whatsapp_stickers").update({
+      mood: update.mood, description: update.description, use_when: update.useWhen,
+    }).eq("sha256", sha256).eq("status", "approved");
+    if (error) throw new Error("The sticker description could not be refreshed.");
   }
 
-  /** An approved sticker for the mood (exact mood first, then a word match), favouring the less used. */
-  async pick(mood: string): Promise<StickerRow | null> {
+  /** Short visual descriptions help the conversation model select by meaning, not a broad mood. */
+  async catalog(limit = 15): Promise<Array<{ mood: string; description: string; useWhen: string }>> {
+    const { data } = await this.db.from("whatsapp_stickers").select("mood,description,use_when,uses")
+      .eq("status", "approved").not("public_id", "is", null).limit(MAX_LIBRARY);
+    return (data ?? []).map((row) => ({
+      mood: String(row.mood ?? ""), description: String(row.description ?? ""), useWhen: String(row.use_when ?? ""), uses: Number(row.uses ?? 0),
+    })).sort((left, right) => left.uses - right.uses).slice(0, limit)
+      .map(({ mood, description, useWhen }) => ({ mood, description, useWhen }));
+  }
+
+  /** An approved relevant sticker, avoiding the last few sent in this chat where possible. */
+  async pick(mood: string, recentlyUsedIds: readonly string[] = []): Promise<StickerRow | null> {
     const { data } = await this.db.from("whatsapp_stickers").select("id,status,mood,description,use_when,public_id,format,uses")
       .eq("status", "approved").not("public_id", "is", null).limit(MAX_LIBRARY);
-    const rows = (data ?? []).map((row) => ({ row: toRow(row), uses: Number(row.uses ?? 0) }));
-    // Matched by meaning: "lol" finds a "laughing" sticker, "thanks" a "grateful" one.
-    const score = (entry: { row: StickerRow }) => scoreStickerMatch(mood, entry.row.mood, entry.row.description, entry.row.useWhen);
-    const best = rows.filter((entry) => score(entry) > 0).sort((a, b) => score(b) - score(a) || a.uses - b.uses + (Math.random() - 0.5));
-    const chosen = best[0]?.row ?? null;
-    if (chosen) await this.db.from("whatsapp_stickers").update({ uses: (best[0]!.uses ?? 0) + 1 }).eq("id", chosen.id);
-    return chosen;
+    const rows = (data ?? []).map((row) => ({ ...toRow(row), uses: Number(row.uses ?? 0) }));
+    const chosen = selectStickerCandidate(mood, rows, recentlyUsedIds);
+    if (chosen) await this.db.from("whatsapp_stickers").update({ uses: chosen.uses + 1 }).eq("id", chosen.id);
+    return chosen ?? null;
   }
 }
 

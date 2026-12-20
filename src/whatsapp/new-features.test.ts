@@ -46,6 +46,17 @@ test("sticker reviews: approve needs a mood; anything else is a reject", () => {
   assert.equal(parseStickerReview("I can't tell").approved, false);
 });
 
+test("recognizes short legacy sticker notes that need a richer description", async () => {
+  const { needsRicherStickerDescription, parseStickerDescription } = await import("@/agent/sticker-frames");
+  assert.equal(needsRicherStickerDescription("a cat laughing", "something is funny"), true);
+  assert.equal(needsRicherStickerDescription("A cute sticker", "funny"), true);
+  assert.equal(needsRicherStickerDescription("A cartoon woman raises one eyebrow and looks unimpressed, with a hand on her hip.", "A gentle tease between friends, when someone says something cheeky."), false);
+  assert.deepEqual(parseStickerDescription("MOOD: side-eye\nDESCRIPTION: A cartoon woman raises one eyebrow, with one hand on her hip.\nUSE_WHEN: A gentle tease between friends when someone says something cheeky."), {
+    mood: "side-eye", description: "A cartoon woman raises one eyebrow, with one hand on her hip.", useWhen: "A gentle tease between friends when someone says something cheeky.",
+  });
+  assert.equal(parseStickerDescription("MOOD: laugh\nDESCRIPTION: funny\nUSE_WHEN: joke"), null);
+});
+
 test("safety warnings on a page aren't mistaken for requests for secrets", async () => {
   const { SafeWebFetcher } = await import("@/agent/web-fetch");
   const page = (html: string) => new SafeWebFetcher({
@@ -116,11 +127,19 @@ test("a short message said to Ava gets a fitting reaction instead of silence", a
 });
 
 test("sticker moods match by meaning and still reject unrelated moods", async () => {
-  const { scoreStickerMatch } = await import("./sticker-matching");
+  const { scoreStickerMatch, selectStickerCandidate } = await import("./sticker-matching");
   assert.equal(scoreStickerMatch("lol", "laughing"), 2);
   assert.equal(scoreStickerMatch("taunting", "sassy eye roll"), 2);
   assert.equal(scoreStickerMatch("thanks", "grateful bow"), 2);
   assert.equal(scoreStickerMatch("sad", "laughing"), 0);
+  const stickers = [
+    { id: "same-again", mood: "laughing", description: "A laughing cartoon face", useWhen: "A funny joke", uses: 1 },
+    { id: "fresh-laugh", mood: "laughing", description: "A person laughing with tears", useWhen: "A hilarious message", uses: 1 },
+    { id: "side-eye", mood: "sassy", description: "A cartoon gives a playful side-eye", useWhen: "A light tease", uses: 0 },
+  ];
+  assert.equal(selectStickerCandidate("lol", stickers, ["same-again"])?.id, "fresh-laugh");
+  assert.equal(selectStickerCandidate("taunting", stickers, ["side-eye"])?.id, "side-eye");
+  assert.equal(selectStickerCandidate("sad", stickers), undefined);
 });
 
 test("group reply loop protection lets active chats continue and resets by time and sender", async () => {

@@ -15,6 +15,7 @@
     "whatsapp:local": "tsx scripts/whatsapp-local.ts",
     "start:render": "tsx scripts/web-service.ts",
     "whatsapp:import-session": "tsx scripts/import-whatsapp-session.ts",
+    "stickers:refresh": "tsx scripts/redescribe-stickers.ts",
     "style:build": "tsx scripts/build-style-corpus.ts"
   },
   "dependencies": {

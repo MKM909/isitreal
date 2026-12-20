@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { after } from "next/server";
 
 import { createModelClient } from "@/agent/model-client";
-import { parseStickerReview, STICKER_REVIEW_PROMPT, stickerPreview } from "@/agent/sticker-frames";
+import { needsRicherStickerDescription, parseStickerDescription, parseStickerReview, STICKER_DESCRIPTION_PROMPT, STICKER_REVIEW_PROMPT, stickerPreview } from "@/agent/sticker-frames";
 import { CloudinaryFileStore } from "@/lib/cloudinary-files";
 import { serviceApiError } from "@/lib/service-bearer";
 import { parseServiceRequest } from "@/lib/service-route";
@@ -28,7 +29,26 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const store = new StickerStore();
     const known = await store.byHash(sha256);
-    if (known) return Response.json({ known: true, approved: known.status === "approved", mood: known.mood, description: known.description }, { headers: { "cache-control": "no-store" } });
+    if (known) {
+      // Keep all existing assets and their safety decisions. Only rewrite approved legacy metadata
+      // in the background when the current notes are too vague to choose by meaning.
+      if (known.status === "approved" && needsRicherStickerDescription(known.description, known.useWhen)) {
+        after(async () => {
+          try {
+            const preview = await stickerPreview(bytes);
+            const review = parseStickerDescription(await createModelClient({ timeoutMs: 40_000 }).generateText({
+              purpose: "describe_image", systemPrompt: STICKER_DESCRIPTION_PROMPT,
+              userPrompt: preview.animated ? "Improve the description of this already-approved animated sticker (first frame left, last frame right). Do not reassess safety." : "Improve the description of this already-approved sticker. Do not reassess safety.",
+              image: { mimeType: preview.mimeType, base64: preview.base64 }, maxTokens: 1_000, temperature: 0,
+            }));
+            if (review) await store.updateDescription(sha256, review);
+          } catch {
+            // The saved sticker remains usable with its existing description if refresh fails.
+          }
+        });
+      }
+      return Response.json({ known: true, approved: known.status === "approved", mood: known.mood, description: known.description }, { headers: { "cache-control": "no-store" } });
+    }
     const preview = await stickerPreview(bytes);
     const review = parseStickerReview(await createModelClient({ timeoutMs: 40_000 }).generateText({
       purpose: "describe_image", systemPrompt: STICKER_REVIEW_PROMPT,

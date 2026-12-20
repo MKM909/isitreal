@@ -11,6 +11,12 @@ export interface StoredFile {
   bytes: number;
 }
 
+export interface CloudinaryUploadTicket {
+  uploadUrl: string;
+  resourceType: CloudinaryResourceType;
+  fields: Record<string, string>;
+}
+
 /**
  * Private file storage for things people ask the WhatsApp bot to keep. Files are uploaded as
  * Cloudinary "authenticated" assets (no public URL) and read back through the signed download API.
@@ -31,6 +37,24 @@ export class CloudinaryFileStore {
   }
 
   private readonly now: () => number;
+
+  /** Lets the trusted WhatsApp worker upload bytes straight to Cloudinary without exposing the API secret. */
+  signedUpload(publicId: string, mimeType: string): CloudinaryUploadTicket {
+    if (!/^[a-zA-Z0-9_./-]+$/.test(publicId) || publicId.includes("..")) throw new Error("The Cloudinary public ID is invalid.");
+    const resourceType = resourceTypeFor(mimeType);
+    const params = {
+      overwrite: "false",
+      public_id: publicId,
+      timestamp: String(Math.floor(this.now() / 1_000)),
+      type: "authenticated",
+      unique_filename: "false",
+    };
+    return {
+      uploadUrl: `${this.base()}/${resourceType}/upload`,
+      resourceType,
+      fields: { ...params, api_key: this.apiKey, signature: this.sign(params) },
+    };
+  }
 
   async upload(bytes: Uint8Array, mimeType: string, publicId: string, fileName = "file"): Promise<StoredFile> {
     const resourceType = resourceTypeFor(mimeType);

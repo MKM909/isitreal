@@ -10,6 +10,8 @@ const requestSchema = z.object({
   chatId: z.string().trim().min(3).max(200),
   aliases: z.array(z.string().trim().min(3).max(200)).max(4).default([]),
   id: z.string().uuid(),
+  /** Old workers still proxy base64; current workers fetch the private signed URL directly. */
+  delivery: z.enum(["base64", "signed-url"]).default("base64"),
 }).strict();
 
 export const runtime = "nodejs";
@@ -24,9 +26,16 @@ export async function POST(request: Request): Promise<Response> {
     // Only files this person saved: the lookup is scoped to their own identity.
     const file = (await new ProactiveStore().listFiles(memory.userId)).find((entry) => entry.id === data.id);
     if (!file) return serviceApiError("NOT_FOUND", "That file was not found.", 404);
-    const bytes = await new CloudinaryFileStore().download(file);
+    const cloudinary = new CloudinaryFileStore();
+    if (data.delivery === "base64") {
+      const bytes = await cloudinary.download(file);
+      return Response.json({
+        label: file.label, kind: file.kind, mimeType: file.mimeType, fileName: file.fileName, dataBase64: Buffer.from(bytes).toString("base64"),
+      }, { headers: { "cache-control": "no-store" } });
+    }
     return Response.json({
-      label: file.label, kind: file.kind, mimeType: file.mimeType, fileName: file.fileName, dataBase64: Buffer.from(bytes).toString("base64"),
+      label: file.label, kind: file.kind, mimeType: file.mimeType, fileName: file.fileName,
+      downloadUrl: cloudinary.downloadUrl(file),
     }, { headers: { "cache-control": "no-store" } });
   } catch (error) {
     console.error("Fetching a saved file failed:", error instanceof Error ? error.message.slice(0, 200) : "unknown");
