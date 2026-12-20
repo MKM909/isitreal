@@ -2,7 +2,7 @@ import { chmod, mkdir, rename, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { Boom } from "@hapi/boom";
-import makeWASocket, { DisconnectReason, downloadMediaMessage, fetchLatestWaWebVersion, jidNormalizedUser, useMultiFileAuthState, type AnyMessageContent, type WASocket, type WAMessage } from "@whiskeysockets/baileys";
+import makeWASocket, { DisconnectReason, downloadMediaMessage, fetchLatestWaWebVersion, jidEncode, jidNormalizedUser, useMultiFileAuthState, type AnyMessageContent, type WASocket, type WAMessage } from "@whiskeysockets/baileys";
 import { loadEnvConfig } from "@next/env";
 import pino from "pino";
 
@@ -1033,8 +1033,23 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       const found = await socket.onWhatsApp(...phones.slice(index, index + 50)).catch(() => undefined);
       for (const entry of found ?? []) if (entry.exists && entry.jid) checked.push(jidNormalizedUser(entry.jid));
     }
-    const viewers = [...new Set([...checked, own].filter(Boolean))];
-    if (viewers.length < 2) { console.info("Status post skipped: no viewers on WhatsApp yet."); return; }
+    // A Status is encrypted for every device of every viewer, and one device WhatsApp won't hand out
+    // keys for fails the whole post. Set each viewer up on their own first and leave out any that fail.
+    const ready: string[] = [];
+    let skipped = 0;
+    for (const viewer of [...new Set([...checked, own].filter(Boolean))]) {
+      try {
+        const devices = await socket.getUSyncDevices([viewer], true, false);
+        const deviceJids = devices.map((device) => jidEncode(device.user, "s.whatsapp.net", device.device));
+        if (deviceJids.length) await socket.assertSessions(deviceJids, false);
+        ready.push(viewer);
+      } catch {
+        skipped += 1;
+      }
+    }
+    const viewers = ready;
+    if (skipped) console.info(`Status: left out ${skipped} viewer(s) WhatsApp wouldn't set up.`);
+    if (viewers.filter((jid) => jid !== own).length < 1) { console.info("Status post skipped: no viewers could be reached."); return; }
     let messageId: string | null = null;
     let ok = false;
     const attempt = async (content: AnyMessageContent, label: string): Promise<boolean> => {
