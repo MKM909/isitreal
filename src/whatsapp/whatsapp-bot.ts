@@ -7,7 +7,7 @@ import { loadEnvConfig } from "@next/env";
 import pino from "pino";
 
 import type { InvestigationResponse } from "@/agent/contracts";
-import { avaLikeFirstName, mistypesAvaName, collectHttpUrls, findAudioMessage, findContacts, findMediaMessage, findStickerMessage, formatInvestigationReply, hasUserContent, looksLikeFollowUp, mentionsAvaByName, parseWhatsAppMessageContent } from "./message-utils";
+import { avaLikeFirstName, mistypesAvaName, nameMatchScore, collectHttpUrls, findAudioMessage, findContacts, findMediaMessage, findStickerMessage, formatInvestigationReply, hasUserContent, looksLikeFollowUp, mentionsAvaByName, parseWhatsAppMessageContent } from "./message-utils";
 import { waitForConnectionClose } from "./connection-lifecycle";
 import { createProgressMessageSelector, INITIAL_INVESTIGATION_ACKNOWLEDGEMENT } from "./progress-messages";
 import { createWhatsAppQrPage, createWhatsAppQrStatusPage } from "./qr-html";
@@ -398,8 +398,9 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     const senderUser = sender ? bareUserId(sender) : "";
     if (sender && !offline) {
       const name = displayNameForModel(message.pushName) || "Someone";
-      const members = groupMembers.get(jid) ?? new Map<string, { name: string; jid: string }>();
-      if (message.pushName) members.set(senderUser, { name, jid: jidNormalizedUser(sender) });
+      void loadMembers(jid);
+      const members = groupMembers.get(jid) ?? new Map<string, { name: string; jid: string; at?: number }>();
+      if (message.pushName) { members.set(senderUser, { name, jid: jidNormalizedUser(sender), at: Date.now() }); membersDirty.add(jid); }
       if (members.size > 300) members.delete(members.keys().next().value as string);
       groupMembers.set(jid, members);
       if (groupMembers.size > 2_000) groupMembers.delete(groupMembers.keys().next().value as string);
@@ -579,20 +580,30 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     const [who = "", body = ""] = claim.split(/\s*=>\s*/, 2);
     if (!body.trim()) { await say("What would you like me to tell them?"); return; }
     const wanted = splitRecipients(who);
+    if (fromGroup) await loadMembers(fromGroup.group);
     if (wanted.length > MAX_RECIPIENTS) { await say(`I can message up to ${MAX_RECIPIENTS} people at a time. Who should I start with?`); return; }
     const from = senderName.trim() ? senderName.trim().slice(0, 40) : fromGroup ? "someone in your group" : "a friend";
     const found: Array<{ name: string; to: string; inGroup?: boolean }> = [];
     const missing: string[] = [];
     const unclear: Array<{ name: string; options: string[] }> = [];
-    const members = fromGroup ? [...fromGroup.tagged, ...(groupMembers.get(fromGroup.group)?.values() ?? [])].filter((member, index, all) => all.findIndex((other) => other.jid === member.jid) === index) : [];
+    // Someone tagged in this message counts as the most recent (they're who was meant).
+    const members: Array<{ name: string; jid: string; at?: number }> = fromGroup ? [...fromGroup.tagged.map((person) => ({ ...person, at: Date.now() + 1 })), ...(groupMembers.get(fromGroup.group)?.values() ?? [])].filter((member, index, all) => all.findIndex((other) => other.jid === member.jid) === index) : [];
     // In a group, everyone tagged counts even if they weren't named in words.
     const names = fromGroup && fromGroup.tagged.length && wanted.every((name) => /^(them|both|all|everyone|these people)$/i.test(name) || !name) ? fromGroup.tagged.map((person) => person.name) : wanted.length ? wanted : fromGroup?.tagged.map((person) => person.name) ?? [];
     for (const name of names.slice(0, MAX_RECIPIENTS)) {
       const lower = name.toLowerCase();
       if (fromGroup) {
-        const matches = members.filter((member) => member.name.toLowerCase() === lower || member.name.toLowerCase().split(/\s+/).includes(lower));
-        if (matches.length === 1) { found.push({ name: matches[0]!.name, to: matches[0]!.jid, inGroup: true }); continue; }
-        if (matches.length > 1) { unclear.push({ name, options: matches.map((member) => member.name) }); continue; }
+        // Best match wins (whole name > first name > a typo like "tubnde"); a tie goes to whoever
+        // spoke most recently, and a real tie is asked about.
+        const scored = members.map((member) => ({ member, score: nameMatchScore(lower, member.name) })).filter((entry) => entry.score > 0);
+        const best = Math.max(0, ...scored.map((entry) => entry.score));
+        const top = scored.filter((entry) => entry.score === best).sort((a, b) => (b.member.at ?? 0) - (a.member.at ?? 0));
+        const typoOnly = best === 1;
+        if (top.length === 1 || (top.length > 1 && !typoOnly && top[0]!.member.name.toLowerCase() !== top[1]!.member.name.toLowerCase() && (top[0]!.member.at ?? 0) - (top[1]!.member.at ?? 0) > 30 * 60_000)) {
+          found.push({ name: top[0]!.member.name, to: top[0]!.member.jid, inGroup: true });
+          continue;
+        }
+        if (top.length > 1) { unclear.push({ name, options: top.slice(0, 5).map((entry) => entry.member.name) }); continue; }
       }
       const result = await callServiceApi<{ contacts: Array<{ name: string; phone: string }> }>(apiUrl, apiToken, "/api/whatsapp/contacts", { op: "find", chatId: jid, aliases, query: name.slice(0, 120) }).catch(() => null);
       if (!result) { await say("Sorry, I can't reach your contacts right now. Try again in a minute?"); return; }
@@ -662,7 +673,31 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   // The last few messages in each group (memory only, never stored), so Ava has the thread when
   // someone talks to her, and the people seen there, so a tag reads as a name and she can DM them.
   const groupRecent = new Map<string, Array<{ user: string; name: string; text: string; at: number }>>();
-  const groupMembers = new Map<string, Map<string, { name: string; jid: string }>>();
+  const groupMembers = new Map<string, Map<string, { name: string; jid: string; at?: number }>>();
+  // Members are kept (names and ids only, service-only store) so a restart doesn't forget who is who.
+  const membersLoaded = new Map<string, Promise<void>>();
+  const membersDirty = new Set<string>();
+  const loadMembers = (jid: string): Promise<void> => {
+    let loading = membersLoaded.get(jid);
+    if (!loading) {
+      loading = (async () => {
+        const saved = sessionStore ? await sessionStore.read(`members-${jid}`).catch(() => null) as Array<{ user: string; name: string; jid: string; at?: number }> | null : null;
+        const members = groupMembers.get(jid) ?? new Map<string, { name: string; jid: string; at?: number }>();
+        for (const entry of Array.isArray(saved) ? saved : []) if (entry?.user && !members.has(entry.user)) members.set(entry.user, { name: entry.name, jid: entry.jid, at: entry.at });
+        groupMembers.set(jid, members);
+      })();
+      membersLoaded.set(jid, loading);
+      if (membersLoaded.size > 2_000) membersLoaded.delete(membersLoaded.keys().next().value as string);
+    }
+    return loading;
+  };
+  setInterval(() => {
+    if (!sessionStore || !membersDirty.size) return;
+    const writes = [...membersDirty].map((jid) => [`members-${jid}`, [...(groupMembers.get(jid)?.entries() ?? [])]
+      .sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0)).slice(0, 300).map(([user, member]) => ({ user, ...member }))] as [string, unknown]);
+    membersDirty.clear();
+    void sessionStore.writeMany(writes).catch(() => undefined);
+  }, 60_000).unref?.();
   const recentThread = (jid: string): string => {
     const lines = (groupRecent.get(jid) ?? []).filter((entry) => Date.now() - entry.at < 30 * 60_000).slice(-9, -1);
     return lines.length ? `[The last messages in the group before this one, oldest first:\n${lines.map((entry) => `${entry.name}: ${entry.text}`).join("\n")}]\n\n` : "";

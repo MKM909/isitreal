@@ -325,3 +325,37 @@ export function normalizePhone(raw: string): string | null {
   if (/^0\d{10}$/.test(digits)) digits = `234${digits.slice(1)}`;
   return /^\d{8,15}$/.test(digits) ? digits : null;
 }
+
+/** Edit distance between two short strings (letters added, dropped, swapped or changed). */
+export function editDistance(a: string, b: string): number {
+  const row = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    let diagonal = row[0]!;
+    row[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const above = row[j]!;
+      row[j] = Math.min(row[j]! + 1, row[j - 1]! + 1, diagonal + (a[i - 1] === b[j - 1] ? 0 : 1));
+      // A swap of two neighbours ("tubnde" / "tunbde") counts as one slip.
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) row[j] = Math.min(row[j]!, diagonal);
+      diagonal = above;
+    }
+  }
+  return row[b.length]!;
+}
+
+/**
+ * How well what someone typed ("tubnde", "chioma", "Mama Tobi") names a person:
+ * 3 the whole name, 2 one of its words, 1 a word with a typo or two, 0 not them.
+ */
+export function nameMatchScore(typed: string, name: string): number {
+  const clean = (value: string) => value.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N} ]/gu, " ").replace(/\s+/g, " ").trim();
+  const wanted = clean(typed);
+  const full = clean(name);
+  if (!wanted || !full) return 0;
+  if (wanted === full) return 3;
+  const words = full.split(" ");
+  if (words.includes(wanted) || (wanted.includes(" ") && full.includes(wanted))) return 2;
+  if (wanted.length < 3) return 0;
+  const allowed = wanted.length <= 5 ? 1 : 2;
+  return words.some((word) => word.length >= 3 && editDistance(wanted, word) <= allowed) ? 1 : 0;
+}

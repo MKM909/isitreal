@@ -94,3 +94,15 @@ test("playful examples only show up when the chat is light", async () => {
   assert.equal(isLightMoment("I think I was scammed, I paid 50k"), false);
   assert.equal(banterExamples("they hacked my account, help me").length, 0);
 });
+
+test("matches a typed name to a group member, typos included, without matching strangers", async () => {
+  const { nameMatchScore } = await import("./message-utils");
+  assert.equal(nameMatchScore("Tunde Bakare", "Tunde Bakare"), 3);
+  assert.equal(nameMatchScore("tunde", "Tunde Bakare"), 2);
+  assert.equal(nameMatchScore("tubnde", "Tunde"), 1);
+  assert.equal(nameMatchScore("tunde", "Tundé"), 3);
+  assert.equal(nameMatchScore("chiomma", "Chioma Obi"), 1);
+  assert.equal(nameMatchScore("tobi", "Tunde"), 0);
+  assert.equal(nameMatchScore("jo", "Joy"), 0);
+  assert.equal(nameMatchScore("ade", "Adebayo"), 0);
+});
