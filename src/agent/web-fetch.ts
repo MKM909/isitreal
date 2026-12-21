@@ -2,6 +2,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { request as httpsRequest, type RequestOptions } from "node:https";
 import ipaddr from "ipaddr.js";
+import { getDomain } from "tldts";
 
 import { findElements, getAttribute, getText, parseHtml } from "./html";
 
@@ -118,8 +119,10 @@ export class SafeWebFetcher {
         indicators.push("The destination returned a file type this text-only check could not inspect.");
       }
 
-      if (redirects.some((redirect) => new URL(redirect).hostname !== new URL(rawUrl).hostname)) {
-        indicators.push("The link redirects to a different hostname; the destination was rechecked before fetching.");
+      // gust.com -> www.gust.com is the same site; only a hop to another site is worth flagging.
+      const site = (value: string) => { const host = new URL(value).hostname.toLowerCase(); return getDomain(host, { allowPrivateDomains: true }) ?? host; };
+      if (redirects.some((redirect) => site(redirect) !== site(rawUrl))) {
+        indicators.push("The link redirects to a different website; the destination was rechecked before fetching.");
       }
 
       return {

@@ -198,9 +198,43 @@ export function createInvestigationHarness(dependencies: InvestigationDependenci
       const urls = collectUrls(text, normalizedInput.urls ?? []);
 
       emit("understanding", "Breaking your message into checkable claims.");
-      // A link on its own has no claim to research: check the link and the site itself.
-      const claims = isLinkOnly(text) && urls.length > 0 ? [] : await extractClaims(dependencies.model, text, normalizedInput, options.signal, limitations);
-      throwIfAborted(options.signal);
+      const configuredBudget = { ...DEFAULT_BUDGET, ...dependencies.budget };
+      // Each claim gets two evidence searches and one primary-source search; each submitted URL gets
+      // two reputation searches. Expand only for long lists so later items aren't silently starved
+      // by the shared cap. Links start before the claims are known, so the cap grows afterwards.
+      const budget = {
+        ...configuredBudget,
+        maxSearches: dependencies.budget?.maxSearches ?? Math.max(configuredBudget.maxSearches, urls.length * 3),
+        maxFetches: dependencies.budget?.maxFetches ?? Math.max(configuredBudget.maxFetches, urls.length * 5),
+      };
+      const gatherController = new AbortController();
+      // Searches and page fetches stop at gatherMs; investigators then get a short grace period to
+      // turn what they found into findings, and are cut off after that.
+      const toolSignal = options.signal ? AbortSignal.any([options.signal, gatherController.signal]) : gatherController.signal;
+      const graceController = new AbortController();
+      const gatherSignal = options.signal ? AbortSignal.any([options.signal, graceController.signal]) : graceController.signal;
+      const { wrapped: budgeted, used } = budgetedDependencies(dependencies, budget, toolSignal);
+      // Link checks don't depend on the claims, so they start while the claims are being read.
+      const linkTasks = urls.map((url) => runLinkRiskInvestigator({
+        url,
+        trustPageLimit: urls.length > 3 ? 1 : 3,
+        dependencies: budgeted,
+        store,
+        emit,
+        signal: gatherSignal,
+        now,
+      }));
+      for (const task of linkTasks) task.catch(() => undefined);
+      let claims: string[];
+      try {
+        // A link on its own has no claim to research: check the link and the site itself.
+        claims = isLinkOnly(text) && urls.length > 0 ? [] : await extractClaims(dependencies.model, text, normalizedInput, options.signal, limitations);
+        throwIfAborted(options.signal);
+      } catch (error) {
+        gatherController.abort(error);
+        graceController.abort(error);
+        throw error;
+      }
       if (claims.length === 0 && urls.length === 0) {
         const result: InvestigationResponse = {
           caseId,
@@ -218,26 +252,11 @@ export function createInvestigationHarness(dependencies: InvestigationDependenci
         emit("complete", "Send the claim or link when you’re ready.");
         return result;
       }
-
-      const configuredBudget = { ...DEFAULT_BUDGET, ...dependencies.budget };
-      const budget = {
-        ...configuredBudget,
-        // Each claim gets two evidence searches and one primary-source search; each submitted
-        // URL gets two reputation searches. Expand only for long lists so later items aren't
-        // silently starved by the shared cap.
-        maxSearches: dependencies.budget?.maxSearches
-          ?? Math.max(configuredBudget.maxSearches, claims.length * 3 + urls.length * 3),
-        maxFetches: dependencies.budget?.maxFetches
-          ?? Math.max(configuredBudget.maxFetches, claims.length * 4 + urls.length * 5),
-      };
-      const gatherController = new AbortController();
+      if (!dependencies.budget?.maxSearches) budget.maxSearches = Math.max(configuredBudget.maxSearches, claims.length * 3 + urls.length * 3);
+      if (!dependencies.budget?.maxFetches) budget.maxFetches = Math.max(configuredBudget.maxFetches, claims.length * 4 + urls.length * 5);
       const gatherTimer = setTimeout(() => gatherController.abort(new Error("The evidence budget ran out.")), budget.gatherMs);
-      // Searches and page fetches stop at gatherMs; investigators then get a short grace period to
-      // turn what they found into findings, and are cut off after that.
-      const toolSignal = options.signal ? AbortSignal.any([options.signal, gatherController.signal]) : gatherController.signal;
-      const graceTimeout = AbortSignal.timeout(budget.gatherMs + budget.analysisGraceMs);
-      const gatherSignal = options.signal ? AbortSignal.any([options.signal, graceTimeout]) : graceTimeout;
-      const { wrapped: budgeted, used } = budgetedDependencies(dependencies, budget, toolSignal);
+      const graceTimer = setTimeout(() => graceController.abort(new Error("The analysis time ran out.")), budget.gatherMs + budget.analysisGraceMs);
+      graceTimer.unref?.();
       const startedGathering = Date.now();
 
       const tasks: Promise<InvestigatorResult>[] = [];
@@ -263,20 +282,11 @@ export function createInvestigationHarness(dependencies: InvestigationDependenci
           now,
         }));
       }
-      for (const url of urls) {
-        tasks.push(runLinkRiskInvestigator({
-          url,
-          trustPageLimit: urls.length > 3 ? 1 : 3,
-          dependencies: budgeted,
-          store,
-          emit,
-          signal: gatherSignal,
-          now,
-        }));
-      }
+      tasks.push(...linkTasks);
 
       const settled = await Promise.allSettled(tasks);
       clearTimeout(gatherTimer);
+      clearTimeout(graceTimer);
       if (options.signal?.aborted) throw options.signal.reason ?? new Error("Investigation cancelled");
       if (gatherController.signal.aborted || used.skipped > 0) {
         limitations.push(`To answer quickly I stopped looking after ${Math.round((Date.now() - startedGathering) / 1_000)} seconds, so some sources were not checked.`);
@@ -393,7 +403,8 @@ export function createInvestigationHarness(dependencies: InvestigationDependenci
         const indicators = uniqueStrings([
           ...(candidate?.indicators ?? []).filter((indicator) => !containsLinkSafetyLanguage(indicator)),
           ...(linkInvestigator?.evidence ?? []).filter((indicator) => !containsLinkSafetyLanguage(indicator)),
-        ]).filter((indicator) => !pageUnavailable || !isPageAvailabilityIndicator(indicator));
+        // "The page wouldn't load" or "couldn't check its age" are gaps in our check, not warning signs.
+        ]).filter((indicator) => !isPageAvailabilityIndicator(indicator) && !isCheckGapIndicator(indicator));
         const fetched = pageSourceIds.length > 0;
         let risk = strongerLinkRisk(
           candidate?.risk ?? "not_checked",
@@ -408,6 +419,11 @@ export function createInvestigationHarness(dependencies: InvestigationDependenci
         if (blocklisted) risk = "malicious";
         if (pageUnavailable && !indicators.length && !hasReputationCitation && !blocklisted && risk !== "malicious") risk = "not_checked";
         if (risk === "not_checked" && indicators.length > 0) risk = "suspicious";
+        // "Suspicious" needs a concrete warning sign; without one, keep the link checker's own result.
+        if (risk === "suspicious" && !indicators.length && !hasReputationCitation && !blocklisted
+          && linkInvestigator?.linkRisk !== "suspicious" && linkInvestigator?.linkRisk !== "malicious") {
+          risk = linkInvestigator?.linkRisk ?? "not_checked";
+        }
         if (risk === "no_known_warning_signs" && !fetched && !hasReputationCitation) risk = "not_checked";
         const sensitiveDataRequest = indicators.some((indicator) => /sensitive identity|banking|sign-in information/i.test(indicator));
         if (sensitiveDataRequest && risk !== "malicious") risk = "suspicious";
@@ -670,8 +686,20 @@ async function runLinkRiskInvestigator(args: InvestigatorArgs & { url: string; t
   let rootCheckUnavailable = false;
   let fetchedPage: FetchedPage | undefined;
   let fetchFailure: string | undefined;
+  // Context for the assessor that is NOT a warning sign (e.g. the site's own policy pages were read).
+  const siteNotes: string[] = [];
   const intelTask: Promise<ThreatIntelResult> = (dependencies.threatIntel ?? checkThreatIntel)(url, { signal })
     .catch(() => ({ blocklisted: false, warnings: [], cleanChecks: [] }));
+  // Reputation searches don't depend on the page, so they run while it is fetched and crawled.
+  let domain = "";
+  try { domain = new URL(url).hostname; } catch { /* Keep the malformed link as not checked. */ }
+  const reputationTask = domain
+    ? Promise.allSettled([
+      dependencies.search.search(`"${domain}" scam phishing`, { maxResults: 5, signal }),
+      dependencies.search.search(`site:phishtank.org OR site:urlhaus.abuse.ch "${domain}"`, { maxResults: 5, signal }),
+      ...(rootDomain && rootDomain !== domain ? [dependencies.search.search(`"${rootDomain}" official company`, { maxResults: 5, signal })] : []),
+    ])
+    : Promise.resolve([] as PromiseSettledResult<WebSearchHit[]>[]);
   try {
     fetchedPage = await dependencies.fetcher.fetch(url, signal);
     const source = store.addFetchedPage(fetchedPage);
@@ -690,7 +718,7 @@ async function runLinkRiskInvestigator(args: InvestigatorArgs & { url: string; t
         usedSourceIds.add(store.addFetchedPage(result.value).id);
         found.push(`${result.value.title || new URL(result.value.url).pathname} (${new URL(result.value.url).pathname})`);
       }
-      if (found.length) indicators.push(`Also read the site's own pages: ${found.join("; ")}.`);
+      if (found.length) siteNotes.push(`Also read the site's own pages: ${found.join("; ")}.`);
     }
     // A nested app or campaign path can be gone while its parent company is still operating.
     // Check the registered root website separately to establish who operates the subdomain.
@@ -715,6 +743,10 @@ async function runLinkRiskInvestigator(args: InvestigatorArgs & { url: string; t
 
   const intel = await intelTask;
   throwIfAborted(signal);
+  // A bot-protection screen (Cloudflare and the like) only means our checker was kept out: many
+  // real sites do this. It is "couldn't check", never a warning sign.
+  const botProtected = Boolean(fetchedPage && isBotCheckPage(fetchedPage));
+  if (botProtected) siteNotes.push("The site showed a bot-protection screen to the checker, so its real page could not be read.");
   indicators.push(...intel.warnings);
   const threatIntel = {
     blocklisted: intel.blocklisted,
@@ -726,18 +758,9 @@ async function runLinkRiskInvestigator(args: InvestigatorArgs & { url: string; t
     officialOrganization: intel.officialOrganization,
   };
 
-  let domain = "";
-  try { domain = new URL(url).hostname; } catch { /* Keep the malformed link as not checked. */ }
   let reputationHits: WebSearchHit[] = [];
   if (domain) {
-    const queries = [
-      dependencies.search.search(`"${domain}" scam phishing`, { maxResults: 5, signal }),
-      dependencies.search.search(`site:phishtank.org OR site:urlhaus.abuse.ch "${domain}"`, { maxResults: 5, signal }),
-    ];
-    if (rootDomain && rootDomain !== domain) {
-      queries.push(dependencies.search.search(`"${rootDomain}" official company`, { maxResults: 5, signal }));
-    }
-    const results = await Promise.allSettled(queries);
+    const results = await reputationTask;
     throwIfAborted(signal);
     reputationHits = results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
     for (const source of store.addSearchResults(reputationHits)) usedSourceIds.add(source.id);
@@ -793,6 +816,7 @@ async function runLinkRiskInvestigator(args: InvestigatorArgs & { url: string; t
           indicators: fetchedPage.indicators,
         } : { error: fetchFailure },
         urlIndicators: uniqueStrings(indicators),
+        siteNotes,
         threatChecks: {
           onThreatList: intel.blocklisted,
           cleanChecks: intel.cleanChecks,
@@ -810,11 +834,11 @@ async function runLinkRiskInvestigator(args: InvestigatorArgs & { url: string; t
     const cited = validSourceIds(parsed.data.evidenceSourceIds, evidence.map((entry) => entry.source));
     let finalIndicators = uniqueStrings([
       ...indicators,
-      ...parsed.data.indicators.filter((indicator) => !containsLinkSafetyLanguage(indicator)),
+      ...parsed.data.indicators.filter((indicator) => !containsLinkSafetyLanguage(indicator) && !isCheckGapIndicator(indicator)),
     ]);
     // A missing page or server error is a result about availability, not proof of a scam.
-    if (fetchedPage && fetchedPage.status >= 400) {
-      finalIndicators = finalIndicators.filter((indicator) => !/\b(?:404|not found|failed to load|could(?:n't| not) load|timed out|server error|unavailable)\b/i.test(indicator));
+    if (fetchedPage && (fetchedPage.status >= 400 || botProtected)) {
+      finalIndicators = finalIndicators.filter((indicator) => !/\b(?:404|not found|failed to load|could(?:n't| not)(?: be)? load(?:ed)?|would(?:n't| not) load|timed out|server error|unavailable|just a moment|bot[- ]?(?:check|protection)|checking your browser|javascript and cookies)\b/i.test(indicator));
     }
     let risk = parsed.data.risk;
     if (finalIndicators.length > 0 && risk === "no_known_warning_signs") risk = "suspicious";
@@ -823,7 +847,7 @@ async function runLinkRiskInvestigator(args: InvestigatorArgs & { url: string; t
       return entry?.source.sourceType === "reputation" && sourceReferencesTargetHost(entry.source, url, entry.content);
     });
     if (risk === "malicious" && !hasReputationCitation && !intel.blocklisted) risk = "suspicious";
-    if (fetchedPage && fetchedPage.status >= 400 && !finalIndicators.length && !hasReputationCitation && !intel.blocklisted && risk !== "malicious") {
+    if (fetchedPage && (fetchedPage.status >= 400 || botProtected) && !finalIndicators.length && !hasReputationCitation && !intel.blocklisted && risk !== "malicious") {
       risk = "not_checked";
     }
     if (intel.blocklisted) risk = "malicious";
@@ -1471,4 +1495,19 @@ function uniqueStrings(values: string[]): string[] {
 
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw signal.reason ?? new Error("The investigation was cancelled.");
+}
+
+/** A "checking your browser" interstitial instead of the real page. */
+export function isBotCheckPage(page: Pick<FetchedPage, "title" | "text" | "status">): boolean {
+  const sample = `${page.title}\n${page.text.slice(0, 1_500)}`;
+  return /\b(?:just a moment\.{0,3}|checking your browser|attention required|verify you are (?:a )?human|enable javascript and cookies to continue|ddos protection by|cf-chl|are you a robot)\b/i.test(sample)
+    && page.text.length < 4_000;
+}
+
+/** "Couldn't check the domain age", "safety checks were unavailable": what we couldn't do, not a warning. */
+export function isCheckGapIndicator(value: string): boolean {
+  return /\b(?:could(?:n't| not)|unable to|was not able to|wasn't able to|failed to)\s+(?:be\s+)?(?:check|run|verif|determin|confirm|tell|find out|look up|retriev|assess|inspect|load|open|read|reach|access)/i.test(value)
+    || /\b(?:check|lookup|look-up|information|data|age|record|whois|reputation)s?\b.{0,40}\b(?:unavailable|not available|unknown|missing|inconclusive)\b/i.test(value)
+    || /\bno (?:information|data|record)s? (?:was|were )?(?:available|found)\b/i.test(value)
+    || /\b(?:bot[- ]?(?:check|protection)|just a moment|checking your browser)\b/i.test(value);
 }

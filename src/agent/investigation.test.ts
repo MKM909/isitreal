@@ -773,3 +773,81 @@ test("a hanging search provider can't hold the answer past the evidence budget",
   assert.equal(result.claims[0]?.finding, "unverified");
   assert.ok(result.limitations.some((limitation) => /stopped looking/.test(limitation)));
 });
+
+test("a site's own privacy and terms pages never count as a warning sign", async () => {
+  const url = "https://www.developpp.de/en/ventures";
+  const harness = createInvestigationHarness({
+    threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [], unavailableChecks: [] }),
+    model: {
+      async generateJson(request: ModelJsonRequest) {
+        if (request.purpose === "link_risk_investigator") return {
+          risk: "no_known_warning_signs", summary: "The programme page loaded normally.", confidenceScore: 0.6,
+          evidenceSourceIds: [], indicators: [], limitations: [],
+        };
+        if (request.purpose === "synthesize_investigation") return { summary: "The page loaded.", assessments: [], linkAssessments: [], advice: [], limitations: [] };
+        throw new Error(`Unexpected model purpose: ${request.purpose}`);
+      },
+    },
+    search: { async search() { return []; } },
+    fetcher: { async fetch(input) {
+      return { url: input, status: 200, contentType: "text/html", title: "develoPPP Ventures", text: "develoPPP Ventures supports start-ups. Imprint. Privacy policy.", redirects: [input], indicators: [],
+        links: [{ url: "https://www.developpp.de/en/privacy-policy", text: "Privacy policy" }, { url: "https://www.developpp.de/en/imprint", text: "Imprint" }] };
+    } },
+  });
+  const result = await harness.run({ text: url });
+  assert.equal(result.links[0]?.risk, "no_known_warning_signs");
+});
+
+test("a bot-check screen (\"Just a moment...\") means not checked, not a warning", async () => {
+  const url = "https://gust.com/accelerators/auc-venture-lab";
+  const harness = createInvestigationHarness({
+    threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [], unavailableChecks: [] }),
+    model: {
+      async generateJson(request: ModelJsonRequest) {
+        if (request.purpose === "link_risk_investigator") return {
+          risk: "suspicious", summary: "The page wouldn't load, only a Just a moment screen.", confidenceScore: 0.4,
+          evidenceSourceIds: [], indicators: ["The page only showed a 'Just a moment...' screen and could not be loaded."], limitations: [],
+        };
+        if (request.purpose === "synthesize_investigation") return { summary: "Not confirmed.", assessments: [], linkAssessments: [], advice: [], limitations: [] };
+        throw new Error(`Unexpected model purpose: ${request.purpose}`);
+      },
+    },
+    search: { async search() { return []; } },
+    fetcher: { async fetch(input) {
+      return { url: input, status: 403, contentType: "text/html", title: "Just a moment...", text: "Just a moment... Enable JavaScript and cookies to continue", redirects: [input], indicators: [], links: [] };
+    } },
+  });
+  const result = await harness.run({ text: url });
+  assert.equal(result.links[0]?.risk, "not_checked");
+  assert.doesNotMatch(result.links[0]?.summary ?? "", /warning sign/i);
+});
+
+test("a bot-check screen served with status 200 is also not checked, not a warning", async () => {
+  const url = "https://gust.com/accelerators/auc-venture-lab";
+  const harness = createInvestigationHarness({
+    threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [], unavailableChecks: [] }),
+    model: {
+      async generateJson(request: ModelJsonRequest) {
+        if (request.purpose === "link_risk_investigator") return {
+          risk: "suspicious", summary: "The page wouldn't load, only a Just a moment screen.", confidenceScore: 0.4,
+          evidenceSourceIds: [], indicators: ["The page only showed a 'Just a moment...' screen and could not be loaded."], limitations: [],
+        };
+        if (request.purpose === "synthesize_investigation") return { summary: "Not confirmed.", assessments: [], linkAssessments: [], advice: [], limitations: [] };
+        throw new Error(`Unexpected model purpose: ${request.purpose}`);
+      },
+    },
+    search: { async search() { return []; } },
+    fetcher: { async fetch(input) {
+      return { url: input, status: 200, contentType: "text/html", title: "Just a moment...", text: "Just a moment... Enable JavaScript and cookies to continue", redirects: [input], indicators: [], links: [] };
+    } },
+  });
+  const result = await harness.run({ text: url });
+  assert.equal(result.links[0]?.risk, "not_checked");
+  assert.doesNotMatch(result.links[0]?.summary ?? "", /warning sign/i);
+});
+
+test("what the checker couldn't do is never reported as a warning sign", async () => {
+  const { isCheckGapIndicator } = await import("./investigation");
+  for (const gap of ["We couldn't run the usual safety checks on it", "Couldn't tell how old the site is", "Domain age information unavailable", "The page could not be opened", "Threat-intelligence checks were unavailable"]) assert.equal(isCheckGapIndicator(gap), true, gap);
+  for (const warning of ["The site uses CBN's name but is not CBN's website", "The page asks for your BVN and card PIN", "The domain was registered 3 days ago", "The link uses a URL shortener"]) assert.equal(isCheckGapIndicator(warning), false, warning);
+});

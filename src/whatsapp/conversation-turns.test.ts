@@ -48,3 +48,27 @@ test("a message arriving during preprocessing invalidates the older turn before 
   assert.equal(stale.signal.aborted, true);
   assert.equal(current.signal.aborted, false);
 });
+
+test("texts from cancelled replies are carried into the next one, once", () => {
+  const turns = new ActiveConversationTurns();
+  turns.holdUnanswered("a@s.whatsapp.net", ["www.gifmi.site"]);
+  turns.holdUnanswered("a@s.whatsapp.net", ["  ", "and this one"]);
+  assert.deepEqual(turns.takeUnanswered("a@s.whatsapp.net"), ["www.gifmi.site", "and this one"]);
+  assert.deepEqual(turns.takeUnanswered("a@s.whatsapp.net"), []);
+});
+
+test("a late message can start its own turn once nothing newer is in hand", () => {
+  const turns = new ActiveConversationTurns();
+  const older = turns.reserve("a");
+  const newer = turns.reserve("a");
+  assert.equal(turns.begin("a", older).signal.aborted, true);
+  assert.equal(turns.isBusy("a"), true);
+  const controller = turns.begin("a", newer);
+  turns.finish("a", controller);
+  turns.releaseReservation("a", newer);
+  assert.equal(turns.isBusy("a"), false);
+  const late = turns.restart("a");
+  assert.equal(late.signal.aborted, false);
+  turns.finish("a", late);
+  assert.equal(turns.isBusy("a"), false);
+});

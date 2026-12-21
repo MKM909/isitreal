@@ -163,7 +163,8 @@ export function formatInvestigationReply(result: {
   for (const claim of result.claims.slice(0, 8)) {
     const finding = claimFindingMessage(claim.finding);
     const explanation = sentence(claim.explanation.slice(0, result.claims.length > 3 ? 220 : 1_000));
-    const label = result.claims.length > 1 ? sentence(claim.claim.slice(0, 100)) + " " : "";
+    // Quoted, so a claim is never read as Ava stating it ("…programme is open." looked like a yes).
+    const label = result.claims.length > 1 ? `On “${shortenAtWord(claim.claim, 90)}”: ` : "";
     findingParts.push(label + (explanation ? finding + " " + explanation : finding));
   }
   otherLinks.slice(0, Math.max(0, 8 - urgentLinks.length)).forEach(appendLinkFinding);
@@ -493,4 +494,11 @@ export function createGroupLoopGuard(maxAttempts = 12, windowMs = 3 * 60_000): (
     if (attempts.size > 1_000) attempts.delete(attempts.keys().next().value as string);
     return false;
   };
+}
+
+function shortenAtWord(text: string, max: number): string {
+  const clean = text.replace(/\s+/g, " ").trim().replace(/[.!?]+$/, "");
+  if (clean.length <= max) return clean;
+  const cut = clean.slice(0, max);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), Math.floor(max * 0.6))).replace(/[,;:\s]+$/, "")}…`;
 }

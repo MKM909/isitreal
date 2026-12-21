@@ -148,3 +148,17 @@ test("fallback explains first-party domain and page error without calling it a s
   assert.match(combined, /HTTP 404/i);
   assert.doesNotMatch(combined, /appears malicious|has warning signs/i);
 });
+
+test("the fallback verdict quotes each claim instead of stating it", () => {
+  const replies = formatInvestigationReply({
+    summary: "I couldn’t verify this list from the sources I could access.",
+    claims: [
+      { claim: "The Shell Nigeria graduate trainee 2027 recruitment programme is open.", finding: "unverified", explanation: "", confidence: { level: "low" } },
+      { claim: "The application website for the Shell Nigeria graduate trainee 2027 recruitment programme is shell-ng-careers.xyz.", finding: "unverified", explanation: "", confidence: { level: "low" } },
+    ],
+    links: [], sources: [], advice: [], limitations: [],
+  }).join(" ");
+  assert.doesNotMatch(replies, /(?:^|\. )The Shell Nigeria graduate trainee 2027 recruitment programme is open\./);
+  assert.match(replies, /On “The Shell Nigeria graduate trainee 2027 recruitment programme is open”:/);
+  assert.doesNotMatch(replies, /is shell-n\./);
+});

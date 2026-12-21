@@ -312,3 +312,9 @@ test("parses the labelled chat format, including multi-line replies and remember
   assert.equal(parseTurnText("Just a plain reply without labels").reply, "Just a plain reply without labels");
   assert.equal(parseTurnText("ACTION: reply\nCLAIM: none\nREPORTED: paid_money\nREMEMBER: none\nREPLY: Call your bank now.").reported, "paid_money");
 });
+
+test("status nudges are recognised without the model", async () => {
+  const { isStatusNudge } = await import("./conversation");
+  for (const yes of ["???", "?", "its taking long 😩", "any update?", "how far with the check", "Hello??", "you dey there?", "it's taking too long"]) assert.equal(isStatusNudge(yes), true, yes);
+  for (const no of ["is this real?", "check this link https://x.com", "what about MTN?", "remind me tomorrow", "lol"]) assert.equal(isStatusNudge(no), false, no);
+});

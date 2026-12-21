@@ -1,0 +1,271 @@
+/**
+ * Runs the real WhatsApp bot against a simulated WhatsApp connection and scripted chats, so reply
+ * order, concurrency and latency can be checked without a phone. Everything except WhatsApp itself is
+ * real: the API (INVESTIGATION_API_URL), the model, search and memory.
+ *
+ *   INVESTIGATION_API_URL=http://localhost:3417 npx tsx scripts/simulate-whatsapp.ts [scenario...]
+ *
+ * Test chats use fake +23400000… numbers and are forgotten again at the end.
+ */
+import { EventEmitter } from "node:events";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { loadEnvConfig } from "@next/env";
+import type { WAMessage, WASocket } from "@whiskeysockets/baileys";
+
+loadEnvConfig(process.cwd());
+// Never touch the real session, Status, check-ins or contacts from a simulation.
+process.env.WHATSAPP_SESSION_STORE = "file";
+process.env.BAILEYS_AUTH_DIR = mkdtempSync(join(tmpdir(), "wa-sim-"));
+process.env.WHATSAPP_FOLLOWUPS = "off";
+process.env.WHATSAPP_STATUS_POSTS = "off";
+delete process.env.WHATSAPP_BROADCAST;
+delete process.env.RENDER;
+
+const BOT_PN = "2340000000001";
+const BOT_LID = "100000000000001";
+const t0 = Date.now();
+const stamp = () => `${((Date.now() - t0) / 1000).toFixed(1).padStart(6)}s`;
+
+interface Event { at: number; jid: string; kind: "in" | "out" | "typing" | "react"; text: string }
+const events: Event[] = [];
+const names = new Map<string, string>();
+const label = (jid: string) => names.get(jid) ?? jid.split("@")[0]!.slice(-4);
+
+function contentText(content: Record<string, unknown>): string {
+  if (typeof content.text === "string") return content.text;
+  if (content.react) return `[react ${(content.react as { text: string }).text}]`;
+  if (content.sticker) return "[sticker]";
+  if (content.image) return `[image] ${String(content.caption ?? "")}`;
+  if (content.document) return `[document ${String(content.fileName ?? "")}]`;
+  if (content.contacts) return "[contact card]";
+  return `[${Object.keys(content).join(",")}]`;
+}
+
+function fakeSocket(): { socket: WASocket; ev: EventEmitter } {
+  const ev = new EventEmitter();
+  ev.setMaxListeners(100);
+  const ws = new EventEmitter();
+  let counter = 0;
+  const base: Record<string, unknown> = {
+    ev,
+    ws,
+    user: { id: `${BOT_PN}:7@s.whatsapp.net`, lid: `${BOT_LID}:7@lid`, name: "Ava" },
+    authState: { creds: { me: { id: `${BOT_PN}:7@s.whatsapp.net`, lid: `${BOT_LID}:7@lid` } }, keys: { get: async () => ({}), set: async () => undefined } },
+    sendMessage: async (jid: string, content: Record<string, unknown>) => {
+      const text = contentText(content);
+      const kind = content.react ? "react" : "out";
+      events.push({ at: Date.now(), jid, kind, text });
+      console.log(`${stamp()}  ${label(jid).padEnd(10)} ⬅ Ava: ${text.replace(/\n/g, " ⏎ ").slice(0, 220)}`);
+      const id = `SIMOUT${++counter}`;
+      return { key: { id, remoteJid: jid, fromMe: true }, message: { conversation: text }, messageTimestamp: Math.floor(Date.now() / 1000) };
+    },
+    sendPresenceUpdate: async (state: string, jid?: string) => {
+      if (jid && state === "composing") events.push({ at: Date.now(), jid, kind: "typing", text: state });
+    },
+    groupMetadata: async (jid: string) => ({ id: jid, subject: names.get(jid) ?? "Test group", participants: [] }),
+    groupFetchAllParticipating: async () => ({}),
+    readMessages: async () => undefined,
+    end: () => undefined,
+  };
+  const socket = new Proxy(base, {
+    get(target, prop: string) {
+      if (prop in target) return target[prop];
+      if (prop === "then") return undefined;
+      return async () => undefined;
+    },
+  }) as unknown as WASocket;
+  return { socket, ev };
+}
+
+let inbound = 0;
+function dm(from: string, text: string, extra: Partial<WAMessage> = {}): WAMessage {
+  return { key: { remoteJid: from, fromMe: false, id: `SIMIN${++inbound}${Date.now()}` }, message: { conversation: text }, messageTimestamp: Math.floor(Date.now() / 1000), pushName: names.get(from) ?? "Tester", ...extra } as WAMessage;
+}
+function groupMsg(group: string, from: string, text: string, mention = false, quotedFromAva?: string): WAMessage {
+  const contextInfo: Record<string, unknown> = {};
+  if (mention) contextInfo.mentionedJid = [`${BOT_PN}@s.whatsapp.net`];
+  if (quotedFromAva) Object.assign(contextInfo, { stanzaId: "SIMQUOTE", participant: `${BOT_PN}@s.whatsapp.net`, quotedMessage: { conversation: quotedFromAva } });
+  return {
+    key: { remoteJid: group, fromMe: false, id: `SIMIN${++inbound}${Date.now()}`, participant: from },
+    message: Object.keys(contextInfo).length ? { extendedTextMessage: { text: mention ? `@${BOT_PN} ${text}` : text, contextInfo } } : { conversation: text },
+    messageTimestamp: Math.floor(Date.now() / 1000), pushName: names.get(from) ?? "Member",
+  } as WAMessage;
+}
+function sticker(from: string, group?: string, quotedFromAva?: string): WAMessage {
+  const contextInfo = quotedFromAva ? { stanzaId: "SIMQUOTE", participant: `${BOT_PN}@s.whatsapp.net`, quotedMessage: { conversation: quotedFromAva } } : undefined;
+  return {
+    key: { remoteJid: group ?? from, fromMe: false, id: `SIMIN${++inbound}${Date.now()}`, ...(group ? { participant: from } : {}) },
+    message: { stickerMessage: { url: "https://example.invalid/s.webp", mimetype: "image/webp", fileSha256: Buffer.alloc(32), fileEncSha256: Buffer.alloc(32), mediaKey: Buffer.alloc(32), ...(contextInfo ? { contextInfo } : {}) } },
+    messageTimestamp: Math.floor(Date.now() / 1000), pushName: names.get(from) ?? "Tester",
+  } as unknown as WAMessage;
+}
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+let emit: (message: WAMessage, type?: "notify" | "append") => void = () => undefined;
+function send(message: WAMessage, type: "notify" | "append" = "notify"): WAMessage {
+  const own = message.message?.conversation ?? message.message?.extendedTextMessage?.text ?? (message.message?.stickerMessage ? "[sticker]" : "[media]");
+  events.push({ at: Date.now(), jid: message.key.remoteJid!, kind: "in", text: own });
+  console.log(`${stamp()}  ${label(message.key.remoteJid!).padEnd(10)} ➡ ${message.key.participant ? `${label(message.key.participant)}: ` : ""}${own.replace(/\n/g, " ⏎ ").slice(0, 160)}`);
+  emit(message, type);
+  return message;
+}
+
+/** Waits until a chat has been quiet (no new outgoing message) for `quietMs`, or `maxMs` passes. */
+async function settle(jids: string[], quietMs = 25_000, maxMs = 240_000): Promise<void> {
+  const start = Date.now();
+  for (;;) {
+    const last = Math.max(start, ...events.filter((e) => jids.includes(e.jid) && e.kind !== "in").map((e) => e.at));
+    if (Date.now() - last > quietMs || Date.now() - start > maxMs) return;
+    await wait(1_000);
+  }
+}
+
+const FUNDING = `Startup & funding opportunities for founders & entrepreneurs across Africa
+
+AUC Venture Lab Accelerators 2027
+🚀 4-month, equity-free accelerator tracks offering mentorship, business innovation support, and networking
+📍 Eligibility: Early-stage, sector-agnostic startups in Egypt.
+⏰ Deadline: December 29, 2026.
+🔗 Apply: gust.com/accelerators/auc-venture-lab
+
+Venture Ready Program – Cohort 3
+🚀 4-month program for founders to move from local traction to global opportunities
+📍 Eligibility: Startups across all sectors based in Menoufia or neighbouring governorates in Egypt.
+⏰ Deadline: December 31, 2026.
+🔗 Apply: plugandplaytechcenter.com/innovation-services/venture-ready
+
+developPPP Ventures Funding
+💰 €100k for startups in Egypt and Nigeria
+⏰ Deadline: December 31, 2026
+🔗 Apply: developpp.de/en/ventures`;
+
+type Scenario = { name: string; chats: string[]; run: () => Promise<void> };
+const P = (n: number) => `234000000${String(n).padStart(4, "0")}@s.whatsapp.net`;
+const G = (n: number) => `12036300000000${n}@g.us`;
+
+const scenarios: Scenario[] = [
+  {
+    name: "recalibrate", chats: [P(11)],
+    run: async () => {
+      names.set(P(11), "Recal");
+      send(dm(P(11), "Check this"));
+      await wait(1_500);
+      send(dm(P(11), FUNDING));
+      await settle([P(11)], 30_000, 300_000);
+    },
+  },
+  {
+    name: "nudge-while-checking", chats: [P(12)],
+    run: async () => {
+      names.set(P(12), "Nudge");
+      send(dm(P(12), "Is this real? Shell Nigeria graduate trainee 2027, apply at shell-ng-careers.xyz and pay N5,000 form fee"));
+      await wait(9_000);
+      send(dm(P(12), "its taking long 😩"));
+      await wait(8_000);
+      send(dm(P(12), "???"));
+      await settle([P(12)], 30_000, 300_000);
+    },
+  },
+  {
+    name: "chat-while-checking", chats: [P(13)],
+    run: async () => {
+      names.set(P(13), "Multi");
+      send(dm(P(13), "Check https://www.cbn.gov.ng and also cbn-grants-portal.site, they say CBN is giving everyone N50k grant. Also MTN is giving free 10GB at mtn-free-data.top"));
+      await wait(4_000);
+      send(dm(P(13), "also remind me to pay NEPA tomorrow by 6pm"));
+      await wait(3_000);
+      send(sticker(P(13)));
+      await settle([P(13)], 30_000, 300_000);
+    },
+  },
+  {
+    name: "two-groups-and-dm", chats: [G(1), G(2), P(14)],
+    run: async () => {
+      names.set(G(1), "Group One"); names.set(G(2), "Group Two"); names.set(P(15), "Bola"); names.set(P(16), "Ada"); names.set(P(14), "Solo");
+      send(groupMsg(G(1), P(15), "is this true? FG is paying N30,000 to every youth through npower-relief.online", true));
+      await wait(1_000);
+      send(sticker(P(16), G(2), "Haha that's mine"));
+      send(groupMsg(G(2), P(16), "Ava how far, you dey?"));
+      send(dm(P(14), "good evening Ava"));
+      await wait(2_000);
+      send(groupMsg(G(1), P(15), "abeg hurry"));
+      send(groupMsg(G(2), P(17), "who wan chop rice tonight")); // not for her
+      await settle([G(1), G(2), P(14)], 30_000, 300_000);
+    },
+  },
+  {
+    name: "duplicates-and-burst", chats: [P(18)],
+    run: async () => {
+      names.set(P(18), "Burst");
+      const first = dm(P(18), "hi");
+      send(first);
+      send(first, "append"); // the same message delivered twice
+      for (const text of ["how far", "abeg", "I wan ask something", "my cousin got this: 'Congratulations you won iPhone 17 from MTN, click mtn-promo.win to claim'"]) {
+        await wait(400);
+        send(dm(P(18), text));
+      }
+      await settle([P(18)], 30_000, 300_000);
+    },
+  },
+  {
+    name: "odd-inputs", chats: [P(19)],
+    run: async () => {
+      names.set(P(19), "Odd");
+      send(dm(P(19), "🙏"));
+      await wait(6_000);
+      send(dm(P(19), "www.gifmi.site"));
+      await wait(1_000);
+      send(dm(P(19), "x ".repeat(2_500)));
+      await settle([P(19)], 30_000, 300_000);
+    },
+  },
+];
+
+async function main(): Promise<void> {
+  const wanted = process.argv.slice(2);
+  const run = wanted.length ? scenarios.filter((s) => wanted.includes(s.name)) : scenarios;
+  const { startWhatsAppBot } = await import("../src/whatsapp/whatsapp-bot");
+  let stop: () => void = () => undefined;
+  const { socket, ev } = fakeSocket();
+  emit = (message, type = "notify") => ev.emit("messages.upsert", { type, messages: [message] });
+  void startWhatsAppBot({ createSocket: () => socket, handleSignals: false, registerStop: (fn) => { stop = fn; } });
+  await wait(1_000);
+  ev.emit("connection.update", { connection: "open" });
+  await wait(1_500);
+
+  const concurrent = process.env.SIM_SEQUENTIAL ? false : true;
+  if (concurrent) await Promise.all(run.map((s) => s.run()));
+  else for (const s of run) await s.run();
+
+  console.log("\n=== Summary ===");
+  for (const s of run) {
+    for (const jid of s.chats) {
+      const list = events.filter((e) => e.jid === jid);
+      const ins = list.filter((e) => e.kind === "in");
+      const outs = list.filter((e) => e.kind === "out");
+      if (!ins.length) continue;
+      const firstIn = ins[0]!.at;
+      const firstTyping = list.find((e) => e.kind === "typing" && e.at >= firstIn);
+      const firstOut = outs[0];
+      const lastOut = outs[outs.length - 1];
+      const texts = outs.map((e) => e.text);
+      const dupes = texts.filter((text, index) => texts.indexOf(text) !== index && text.length > 20);
+      console.log(`${s.name}/${label(jid)}: ${ins.length} in, ${outs.length} out, ${list.filter((e) => e.kind === "react").length} reacts; typing after ${firstTyping ? ((firstTyping.at - firstIn) / 1000).toFixed(1) : "-"}s, first reply ${firstOut ? ((firstOut.at - firstIn) / 1000).toFixed(1) : "-"}s, last ${lastOut ? ((lastOut.at - firstIn) / 1000).toFixed(1) : "-"}s${dupes.length ? `, DUPLICATES ${dupes.length}` : ""}`);
+    }
+  }
+
+  // Forget every simulated chat again (memory, reminders, Status audience).
+  const token = process.env.INVESTIGATION_API_TOKEN ?? "";
+  const api = process.env.INVESTIGATION_API_URL ?? "http://localhost:3000";
+  const jids = [...new Set(run.flatMap((s) => s.chats).concat([P(15), P(16), P(17)]))].filter((jid) => !jid.endsWith("@g.us"));
+  for (const chatId of jids) {
+    await fetch(`${api}/api/whatsapp/forget`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ chatId }) }).catch(() => undefined);
+  }
+  stop();
+  setTimeout(() => process.exit(0), 1_000);
+}
+
+void main();

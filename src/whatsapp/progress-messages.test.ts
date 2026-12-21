@@ -7,14 +7,18 @@ test("acknowledges an investigation before sending stage updates", () => {
   assert.equal(INITIAL_INVESTIGATION_ACKNOWLEDGEMENT, "Okay, let me check this for you. Give me a moment.");
 });
 
-test("sends one update per stage, in order, without repeats", () => {
-  const nextMessage = createProgressMessageSelector();
+test("sends at most two spaced-out updates per check", () => {
+  let clock = 0;
+  const nextMessage = createProgressMessageSelector(() => clock);
+  assert.equal(nextMessage("synthesis"), null, "never opens with 'almost done'");
   assert.match(nextMessage("fact_check_sources")!, /fact-checks/);
-  assert.match(nextMessage("official_sources")!, /official/);
-  assert.match(nextMessage("news_sources")!, /independent reporting/);
-  assert.equal(nextMessage("news_sources"), null);
+  clock = 5_000;
+  assert.equal(nextMessage("official_sources"), null, "too soon after the first");
+  assert.equal(nextMessage("fact_check_sources"), null, "no repeats");
+  clock = 20_000;
   assert.match(nextMessage("synthesis")!, /Almost done/);
-  assert.equal(nextMessage("synthesis"), null);
+  clock = 60_000;
+  assert.equal(nextMessage("news_sources"), null, "two is the limit");
 });
 
 test("answers plain greetings instantly and leaves everything else to the model", () => {

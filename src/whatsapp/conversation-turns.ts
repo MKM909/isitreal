@@ -14,6 +14,8 @@ export class ActiveConversationTurns {
   private readonly superseded = new Map<string, SupersededConversationMessage[]>();
   private readonly generations = new Map<string, number>();
   private readonly reservations = new Map<string, { generation: number; message: SupersededConversationMessage }>();
+  /** Texts whose reply was cancelled by a newer message, carried into the next reply so none is lost. */
+  private readonly unanswered = new Map<string, string[]>();
 
   /** Reserve arrival order before async preprocessing starts, so even an image/OCR wait is supersedable. */
   reserve(chatId: string, message: SupersededConversationMessage = {}): number {
@@ -44,6 +46,34 @@ export class ActiveConversationTurns {
     const message = { inboxKey: turn.inboxKey, messageId: turn.messageId };
     this.track(chatId, message);
     return message;
+  }
+
+  /** Starts a turn for a message that arrived late, after the newer turn already finished. */
+  restart(chatId: string, message: SupersededConversationMessage = {}): AbortController {
+    return this.begin(chatId, this.reserveWithoutHold(chatId), message);
+  }
+
+  private reserveWithoutHold(chatId: string): number {
+    const generation = (this.generations.get(chatId) ?? 0) + 1;
+    this.generations.set(chatId, generation);
+    this.cancelActive(chatId);
+    return generation;
+  }
+
+  /** Something newer is being prepared or answered in this chat right now. */
+  isBusy(chatId: string): boolean {
+    return this.active.has(chatId) || this.reservations.has(chatId);
+  }
+
+  holdUnanswered(chatId: string, texts: string[]): void {
+    const kept = [...(this.unanswered.get(chatId) ?? []), ...texts.map((text) => text.trim()).filter(Boolean)];
+    if (kept.length) this.unanswered.set(chatId, kept.slice(-6));
+  }
+
+  takeUnanswered(chatId: string): string[] {
+    const texts = this.unanswered.get(chatId) ?? [];
+    this.unanswered.delete(chatId);
+    return texts;
   }
 
   finish(chatId: string, controller: AbortController): void {

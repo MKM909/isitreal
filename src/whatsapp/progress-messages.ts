@@ -10,12 +10,20 @@ const PROGRESS_MESSAGES: Record<string, string> = {
   synthesis: "Almost done, putting it together…",
 };
 
-export function createProgressMessageSelector(): (stage: string) => string | null {
+/**
+ * At most two updates per check, at least 15s apart, and "almost done" only as the second one: four or
+ * five bubbles in a row read like spam. Typing dots cover the gaps.
+ */
+export function createProgressMessageSelector(now: () => number = Date.now): (stage: string) => string | null {
   const sentStages = new Set<string>();
+  let lastSentAt = -Infinity;
   return (stage) => {
     const message = PROGRESS_MESSAGES[stage];
-    if (!message || sentStages.has(stage)) return null;
+    if (!message || sentStages.has(stage) || sentStages.size >= 2) return null;
+    if (sentStages.size === 1 && now() - lastSentAt < 15_000) return null;
+    if (sentStages.size === 0 && stage === "synthesis") return null;
     sentStages.add(stage);
+    lastSentAt = now();
     return message;
   };
 }

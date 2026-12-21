@@ -16,7 +16,7 @@ import {
   formatGroupLinkWarning, GROUP_ACTIVATION_NOTICE, GROUP_ADMIN_ONLY_NOTICE, GROUP_DEACTIVATION_NOTICE,
   displayNameForModel, fileGroupPersistence, personIds, getMessageContext, IntervalScanQueue, isBotAddressed, mentionTag, stripBotMentions, isAdminParticipant, isGroupJid, LinkVerdictCache, MonitoredGroupStore, parseGroupCommand,
 } from "./group-monitor";
-import { FORGET_COMMAND } from "./conversation";
+import { FORGET_COMMAND, isStatusNudge } from "./conversation";
 import { REFERS_TO_PICTURE } from "@/agent/image-look";
 import { candidateChatIds, findBroadcast } from "./broadcast";
 import { RateLimiter } from "@/lib/rate-limit";
@@ -125,6 +125,8 @@ export interface WhatsAppBotOptions {
   handleSignals?: boolean;
   /** Receives a function that stops the bot cleanly. */
   registerStop?: (stop: () => void) => void;
+  /** Test harness only: supplies a simulated WhatsApp connection instead of a real one. */
+  createSocket?: (config: Parameters<typeof makeWASocket>[0]) => WASocket;
 }
 
 export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promise<void> {
@@ -639,7 +641,18 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       // Sticker review runs inside the ordered chat lane; a slow review cannot let a later reply pass it.
       const groupSticker = Boolean(findStickerMessage(message.message) && !own.trim());
       const finalText = groupSticker ? `${windowNote}${recentThread(jid)}[They sent a sticker: a sticker]` : text;
-      void queueDirectMessage(socket, jid, message, { sender, senderAliases: personIds(message.key as Parameters<typeof personIds>[0], sender), name: displayNameForModel(message.pushName), text: finalText, fileRequestText: said, image, document, documentSender, audio: quotedAudio, tagged: tagged.map(({ name, jid: taggedJid }) => ({ name, jid: taggedJid })), addressed: addressed || followingUp, sticker: groupSticker });
+      const dispatch = () => void queueDirectMessage(socket, jid, message, { sender, senderAliases: personIds(message.key as Parameters<typeof personIds>[0], sender), name: displayNameForModel(message.pushName), text: finalText, fileRequestText: said, image, document, documentSender, audio: quotedAudio, tagged: tagged.map(({ name, jid: taggedJid }) => ({ name, jid: taggedJid })), addressed: addressed || followingUp, sticker: groupSticker });
+      if (!groupSticker) { lastGroupTextAt.set(followKey, Date.now()); if (lastGroupTextAt.size > 5_000) lastGroupTextAt.delete(lastGroupTextAt.keys().next().value as string); dispatch(); return; }
+      // A sticker sent with a message ("Ava how far" + 😂) gets one answer, not two: wait a moment,
+      // and if they also typed something, just react to the sticker.
+      const stickerAt = Date.now();
+      setTimeout(() => {
+        if ((lastGroupTextAt.get(followKey) ?? 0) >= stickerAt - 8_000) {
+          void socket.sendMessage(jid, { react: { text: "😂", key: message.key } }).catch(() => undefined);
+          return;
+        }
+        dispatch();
+      }, 3_000);
       return;
     }
     // Stickers in groups grow Ava's library (reviewed first); they never get a reply on their own.
@@ -1512,6 +1525,19 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               : `That code didn't work. It may have expired. Please get a new code from ${siteConfig.url} and send it again.`);
             return;
           }
+          // "???" / "any update?" while their check runs: answer at once from what the bot knows,
+          // no model and no API round trip, and never restart the check.
+          const runningChecks = activeChecks.get(jid) ?? [];
+          if (runningChecks.length && !imageSource && !audioSource && isStatusNudge(parsed.text ?? "")) {
+            const check = runningChecks[0]!;
+            const seconds = Math.round((Date.now() - check.startedAt) / 1_000);
+            const line = seconds < 25
+              ? `Still on it 🙏 I'm ${plainProgressStage(check.stage)}. I'll send the answer here as soon as it's ready.`
+              : `Still on it, sorry it's taking a while 🙏 I'm ${plainProgressStage(check.stage)}. When I'm done I'll tell you what I could confirm and what I couldn't.`;
+            await say(line);
+            void callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: (parsed.text ?? "").slice(0, 500) || "?", recordReply: line }).catch(() => undefined);
+            return;
+          }
           // Long-term memory lives in the Supabase graph store, behind the app's own API.
           let claimToCheck: string;
           const media = recentMedia.get(group ? `${jid}|${bareUserId(group.sender ?? "")}` : jid);
@@ -1544,14 +1570,24 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               conversationController = activeConversationTurns.begin(jid, conversationGeneration ?? activeConversationTurns.reserve(jid), {
                 inboxKey, messageId: message.key.id ?? undefined,
               });
-              if (conversationController.signal.aborted) {
-                // The next message arrived while this one was being read or transcribed. Save its
-                // text without drafting a stale answer; the newer turn can answer both together.
+              if (conversationController.signal.aborted && !activeConversationTurns.isBusy(jid)) {
+                // It was overtaken, but the newer message has already been answered: answer this
+                // one now rather than dropping it.
+                conversationController = activeConversationTurns.restart(jid, { inboxKey, messageId: message.key.id ?? undefined });
+              } else if (conversationController.signal.aborted) {
+                // The next message arrived while this one was being read or transcribed. The newer
+                // turn answers both together: it carries this text in its prompt.
+                activeConversationTurns.holdUnanswered(jid, [text]);
                 await callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", {
                   chatId: jid, aliases, text, recordOnly: true,
                 }).catch(() => undefined);
                 return;
               }
+            }
+            const ownText = text;
+            const earlier = group ? [] : activeConversationTurns.takeUnanswered(jid);
+            if (earlier.length) {
+              text = `[They sent these just before and you haven't answered them yet. Answer them together with the newest message, and don't skip any:]\n${earlier.map((line) => `- ${line.slice(0, 1_500)}`).join("\n")}\n[Newest message:]\n${text}`.slice(0, 8_000);
             }
             turn = await callServiceApi<TurnResult>(apiUrl, apiToken, "/api/whatsapp/turn", {
               chatId: jid,
@@ -1567,7 +1603,11 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               ...(group && speakerIds.length ? { speaker: { id: speakerIds[0], aliases: speakerIds.slice(1, 5) } } : {}),
               ...(group?.addressed ? { addressed: true } : {}),
             }, turnImage ? 75_000 : undefined, conversationController?.signal).catch(() => null);
-            if (conversationController?.signal.aborted) return;
+            if (conversationController?.signal.aborted) {
+              // Overtaken mid-answer: the next reply picks these up.
+              activeConversationTurns.holdUnanswered(jid, [...earlier, ownText]);
+              return;
+            }
             conversationDecisionReturned = turn !== null;
           }
           if (conversationDecisionReturned && !group && inboxKey) inboxTurnsWithConversationContext.add(inboxKey);
@@ -1581,7 +1621,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               scheduledWelcomes.set(jid, controllers);
               const welcomeTask = (async () => {
                 try {
-                  if (!await delayUnlessAborted(turn.action === "reply" ? 4_000 : 90_000, controller.signal)) return;
+                  if (!await delayUnlessAborted(4_000, controller.signal)) return;
                   await sendText(socket, jid, WELCOME_CAPABILITIES);
                   if (!controller.signal.aborted) await callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: "-", recordReply: WELCOME_CAPABILITIES, skipUser: true }).catch(() => undefined);
                 } catch { /* onboarding is optional; the user's message has already been handled */ }
@@ -1724,6 +1764,11 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             if (collectHttpUrls(text).length > 0 && collectHttpUrls(claimToCheck).length === 0) claimToCheck = `${claimToCheck}\n${collectHttpUrls(text).join("\n")}`;
           } else {
             console.warn("Conversation memory unavailable; using the fixed reply paths.");
+            const stillChecking = activeChecks.get(jid) ?? [];
+            if (stillChecking.length && !looksCheckable(text)) {
+              await say(`I'm still ${plainProgressStage(stillChecking[0]!.stage)} for you 🙏 I'll send the answer here as soon as it's ready.`);
+              return;
+            }
             // Without the model we can't tell chat from a claim, so only check what clearly looks checkable.
             if (stickerNote && !parsed.text) {
               // A sticker is a reaction, never something to fact-check.
@@ -1880,6 +1925,10 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   let presenceTimer: NodeJS.Timeout | undefined;
   let proactiveTimer: NodeJS.Timeout | undefined;
   let contactTimer: NodeJS.Timeout | undefined;
+  // When each person last typed to Ava in a group, to pair a sticker with the message sent beside it.
+  const lastGroupTextAt = new Map<string, number>();
+  const unreadable = new Map<string, number>();
+  let unreadableTimer: NodeJS.Timeout | undefined;
   let recoveryTimer: NodeJS.Timeout | undefined;
   let initialRecoveryTimer: NodeJS.Timeout | undefined;
   let unattendedRecoveryTimer: NodeJS.Timeout | undefined;
@@ -2202,14 +2251,14 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   let reconnectDelay = 1_000;
   while (!stopping) {
     const { state, saveCreds } = sessionStore ? await useSupabaseAuthState(sessionStore) : await useMultiFileAuthState(authDirectory);
-    const lookup = await fetchLatestWaWebVersion({ timeout: 10_000 });
+    const lookup = options.createSocket ? { version: [2, 3000, 0] as [number, number, number], isLatest: false } : await fetchLatestWaWebVersion({ timeout: 10_000 });
     const { version, source } = selectWhatsAppWebVersion(lookup);
     if (source === "live") {
       console.log(`Using live WhatsApp Web protocol revision ${version[2]}.`);
     } else {
       console.warn(`Live protocol lookup failed; using Baileys' bundled revision ${version[2]}. A 405 may continue until the lookup succeeds.`);
     }
-    const socket = makeWASocket({
+    const socket = (options.createSocket ?? makeWASocket)({
       auth: state,
       version,
       logger: pino({ level: "silent" }),
@@ -2288,6 +2337,20 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     });
     socket.ev.on("messages.upsert", ({ type, messages }) => {
       for (const message of messages) if (message.key.fromMe) rememberSent(message);
+      // Messages WhatsApp delivered but Ava could not decrypt: count them by kind (never by number),
+      // so lost DMs show up in the logs instead of silently vanishing.
+      for (const message of messages) {
+        if (message.messageStubType !== 2 /* CIPHERTEXT */) continue;
+        const from = message.key.remoteJid ?? "";
+        const kind = from === "status@broadcast" ? "status" : isGroupJid(from) ? "group"
+          : bareUserId(from) === bareUserId(socket.user?.id ?? "-") || bareUserId(from) === bareUserId(socket.user?.lid ?? "-") ? "own phone" : "DM";
+        unreadable.set(kind, (unreadable.get(kind) ?? 0) + 1);
+        if (!unreadableTimer) unreadableTimer = setTimeout(() => {
+          unreadableTimer = undefined;
+          console.warn(`Could not decrypt ${[...unreadable].map(([name, count]) => `${count} ${name}`).join(", ")} message(s); WhatsApp will ask the sender's phone to resend them.`);
+          unreadable.clear();
+        }, 30_000);
+      }
       // "append" carries messages that arrived while the bot was offline or reconnecting: answer those
       // too (up to a day old), instead of leaving people unanswered.
       if (type !== "notify" && type !== "append") return;
