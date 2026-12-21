@@ -16,7 +16,7 @@ test("reports an explicit WhatsApp rejection separately from an unknown timeout"
   const rejected = new EventEmitter();
   const rejectedWaiter = createStatusAckWaiter(rejected, "status-bad", 100);
   rejected.emit("CB:ack,class:message", { attrs: { id: "status-bad", error: "500" } });
-  await assert.rejects(rejectedWaiter.promise, (error: unknown) => error instanceof StatusAckError && error.outcome === "rejected");
+  await assert.rejects(rejectedWaiter.promise, (error: unknown) => error instanceof StatusAckError && error.outcome === "rejected" && error.code === "500");
 
   const missing = new EventEmitter();
   const missingWaiter = createStatusAckWaiter(missing, "status-missing", 5);

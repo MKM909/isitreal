@@ -228,6 +228,13 @@ export class ProactiveStore {
     return (data ?? []).map((row) => String(row.jid));
   }
 
+  /** Everyone who has DMed Ava (phone-number ids), with when they last did: for her contact book. */
+  async audienceSeen(limit = 2_000): Promise<Array<{ jid: string; lastSeenAt: number }>> {
+    const { data, error } = await this.db.from("whatsapp_status_audience").select("jid,last_seen_at").like("jid", "%@s.whatsapp.net").order("last_seen_at", { ascending: false }).limit(limit);
+    if (error) throw storeError(error, "The Status audience is not available.");
+    return (data ?? []).map((row) => ({ jid: String(row.jid), lastSeenAt: Date.parse(String(row.last_seen_at)) || Date.now() }));
+  }
+
   async recentPosts(days = 10): Promise<StatusPost[]> {
     const { data, error } = await this.db.from("whatsapp_status_posts").select("id,kind,topic,caption,details,posted_at,created_at")
       .in("status", ["posted", "draft"]).gte("created_at", new Date(Date.now() - days * 86_400_000).toISOString()).order("created_at", { ascending: false }).limit(40);

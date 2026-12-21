@@ -4,6 +4,15 @@ const whatsappNumber = (
 
 export const siteBasePath = "";
 
+export const CANONICAL_SITE_URL = "https://isitreal.cv";
+
+/** The public site address. The old Render host is only where the server runs, never what people see. */
+export function canonicalSiteUrl(configured: string | undefined): string {
+  const value = configured?.trim().replace(/\/$/, "");
+  if (!value || /\.onrender\.com$/i.test(value)) return CANONICAL_SITE_URL;
+  return value;
+}
+
 /** Prefix an app-local path with the production mount point. */
 export function sitePath(path: string): string {
   const normalized = path.startsWith("/") ? path : `/${path}`;
@@ -20,7 +29,7 @@ export const siteConfig = {
   description:
     "Send a message, screenshot, link, or claim to an AI investigation agent. See what it checked, where it looked, and what to do next.",
   /** Canonical standalone domain. */
-  url: (process.env.NEXT_PUBLIC_SITE_URL ?? "https://isitreal.cv").replace(/\/$/, ""),
+  url: canonicalSiteUrl(process.env.NEXT_PUBLIC_SITE_URL),
   author: { name: "Micah Okoh", url: "https://micahokoh.cv", x: "@micah_okoh" },
   whatsappNumber,
   whatsappUrl: `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(

@@ -2,7 +2,7 @@ import { chmod, mkdir, rename, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { Boom } from "@hapi/boom";
-import makeWASocket, { DisconnectReason, downloadMediaMessage, fetchLatestWaWebVersion, jidEncode, jidNormalizedUser, useMultiFileAuthState, type AnyMessageContent, type WASocket, type WAMessage } from "@whiskeysockets/baileys";
+import makeWASocket, { DisconnectReason, generateMessageIDV2, downloadMediaMessage, fetchLatestWaWebVersion, jidEncode, jidNormalizedUser, useMultiFileAuthState, type AnyMessageContent, type WASocket, type WAMessage } from "@whiskeysockets/baileys";
 import { loadEnvConfig } from "@next/env";
 import pino from "pino";
 
@@ -22,7 +22,9 @@ import { candidateChatIds, findBroadcast } from "./broadcast";
 import { RateLimiter } from "@/lib/rate-limit";
 import { stickerPreview } from "@/agent/sticker-frames";
 import { postStatusByLid } from "@/whatsapp/status-relay";
-import { StatusAckError } from "@/whatsapp/status-ack";
+import { createStatusAckWaiter, StatusAckError } from "@/whatsapp/status-ack";
+import { avaVcard, bareUser, ContactBook, dueForIntro, dueForNudge, introMessage, needsSaving, nudgeMessage, savedContactName, type ContactRecord } from "./contact-book";
+import { isQuietHours } from "./proactive";
 import { createSessionStoreClient, SessionKeyValueStore, SessionLease, useSupabaseAuthState } from "./supabase-auth-state";
 import { randomUUID } from "node:crypto";
 import { selectWhatsAppWebVersion } from "./wa-version";
@@ -34,7 +36,7 @@ import { ChatTaskRegistry } from "./chat-task-registry";
 import { fileSaveDisposition, FileSaveTracker, isClearSavedFileRequest, isExplicitFileResend, isExplicitFileSaveRequest, needsFileClarification, RecentFileDeliveryTracker, shouldPauseAfterBackgroundWork, staleSaveReply } from "./file-delivery";
 import { MAX_DOCUMENT_BYTES } from "@/agent/document-limits";
 import { ActiveDocumentReads, PendingDocumentChoices, detectDocumentIntent, documentChoiceKey, isDocumentChoiceAcknowledgement, isDocumentChoiceDecline, isDocumentSender, type DocumentIntent } from "./document-intent";
-import { sitePath } from "@/lib/site-config";
+import { siteConfig, sitePath } from "@/lib/site-config";
 
 const MIN_OUTBOUND_INTERVAL_MS = 2_500;
 
@@ -44,6 +46,7 @@ const WELCOME_CAPABILITIES = [
   "• Ask me anything, and I'll look it up if I need to",
   "• Send me photos or documents to keep, and ask for them back anytime",
   "• Tell me about people and things in your life and I'll remember",
+  "• Save my number so my Status shows up for you: I post the latest scams going round there",
   "Or we can just gist 😄",
 ].join("\n");
 
@@ -316,6 +319,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     dmInbox = new DurableDmInbox<WAMessage>(sessionStore);
     dmActivity = new DmActivityLedger<WAMessage>(sessionStore);
   }
+  // Ava's own address book: who talks to her, whose number she saved, who has seen her Status.
+  const contactBook = new ContactBook(sessionStore);
   const groups = new MonitoredGroupStore(sessionStore
     ? { load: () => sessionStore!.read("monitored-groups"), save: (list) => sessionStore!.writeMany([["monitored-groups", list]]) }
     : fileGroupPersistence(resolve(authDirectory, "monitored-groups.json")));
@@ -526,6 +531,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     if (!isGroupJid(jid)) {
       // Reactions, edits, deletes and receipts aren't new messages: they must not cancel a reply.
       if (!hasUserContent(message.message)) return;
+      contactBook.noteDm(personIds(message.key as Parameters<typeof personIds>[0]), message.pushName ?? undefined, Date.now() - ageMs(message));
       admitDirectMessage(socket, jid, message, true);
       return;
     }
@@ -627,6 +633,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         : undefined;
       // Spoken to directly (tag, reply to her, her name): she never goes silent, at worst she reacts.
       const addressed = isBotAddressed(context, botIds) || mentionsAvaByName(ownText, namesHere);
+      // Talking to her directly counts toward "vibing": after a few, she saves their number and says hi in DM.
+      if (addressed && sender && !offline) contactBook.noteGroupTalk(personIds(message.key as Parameters<typeof personIds>[0], sender), message.pushName ?? undefined, jid);
       // Sticker review runs inside the ordered chat lane; a slow review cannot let a later reply pass it.
       const groupSticker = Boolean(findStickerMessage(message.message) && !own.trim());
       const finalText = groupSticker ? `${windowNote}${recentThread(jid)}[They sent a sticker: a sticker]` : text;
@@ -1499,8 +1507,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             ).catch(() => null);
             await say(!linked ? "Sorry, I couldn't link your account just now. Please try again in a minute."
               : linked.linked ? `Done${linked.name && linked.name !== "your account" ? `, ${linked.name}` : ""}! This chat is now linked to your Is It Real account. I'll use your settings, your checks will show in the portal, and your trusted contacts will get the alerts you chose.`
-              : linked.limited ? "Too many codes that didn't work, so I've paused linking for a bit. Please wait 15 minutes, get a fresh code from the Is It Real website and send it then."
-              : "That code didn't work. It may have expired. Please get a new code from the Is It Real website and send it again.");
+              : linked.limited ? `Too many codes that didn't work, so I've paused linking for a bit. Please wait 15 minutes, get a fresh code from ${siteConfig.url} and send it then.`
+              : `That code didn't work. It may have expired. Please get a new code from ${siteConfig.url} and send it again.`);
             return;
           }
           // Long-term memory lives in the Supabase graph store, behind the app's own API.
@@ -1744,7 +1752,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             return;
           }
           console.warn(`WhatsApp message failed after ${Math.round((Date.now() - startedAt) / 1_000)}s: ${error instanceof Error ? error.message.slice(0, 200) : "unknown error"}`);
-          await say("I couldn’t complete the check just now. Please try again shortly, or use the Is It Real portal to submit the message.");
+          await say(`I couldn’t complete the check just now. Please try again shortly, or check it on ${siteConfig.url}.`);
           console.info("Sent a WhatsApp fallback response.");
         } finally {
           if (conversationController) activeConversationTurns.finish(jid, conversationController);
@@ -1870,6 +1878,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   console.log(`Scanning new WhatsApp messages every ${Math.round(scanIntervalMs / 1_000)} seconds.`);
   let presenceTimer: NodeJS.Timeout | undefined;
   let proactiveTimer: NodeJS.Timeout | undefined;
+  let contactTimer: NodeJS.Timeout | undefined;
   let recoveryTimer: NodeJS.Timeout | undefined;
   let initialRecoveryTimer: NodeJS.Timeout | undefined;
   let unattendedRecoveryTimer: NodeJS.Timeout | undefined;
@@ -1979,7 +1988,25 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         return error instanceof StatusAckError && error.outcome === "unknown" ? "unknown" : "rejected";
       }
     };
-    const photo = await attempt({ image: Buffer.from(post.imageBase64, "base64"), caption: post.caption }, "photo");
+    // Baileys' own Status send (phone-number ids), confirmed by WhatsApp's acknowledgement: the backup route.
+    const nativeAttempt = async (content: AnyMessageContent, label: string): Promise<"posted" | "rejected" | "unknown"> => {
+      const id = generateMessageIDV2(socket.user?.id);
+      const waiter = createStatusAckWaiter(socket.ws, id);
+      try {
+        const me = jidNormalizedUser(socket.user!.id);
+        await socket.sendMessage("status@broadcast", content, { statusJidList: [...new Set([...viewers.filter((jid) => jid.endsWith("@s.whatsapp.net")), me])], messageId: id });
+        await waiter.promise;
+        messageId = id;
+        console.info(`Posted a ${post.kind === "alert" ? "scam alert" : "safety tip"} (${label}, standard route) to WhatsApp Status.`);
+        return "posted";
+      } catch (error) {
+        waiter.cancel();
+        console.warn(`WhatsApp Status post (${label}, standard route) failed: ${describeWaError(error)}`);
+        return error instanceof StatusAckError && error.outcome === "unknown" ? "unknown" : "rejected";
+      }
+    };
+    const photoLid = await attempt({ image: Buffer.from(post.imageBase64, "base64"), caption: post.caption }, "photo");
+    const photo = photoLid === "rejected" ? await nativeAttempt({ image: Buffer.from(post.imageBase64, "base64"), caption: post.caption }, "photo") : photoLid;
     // If WhatsApp explicitly refuses the photo, a text Status still gets the tip out. A missing
     // acknowledgement is unknown; retrying then could create a duplicate if WhatsApp accepted it.
     const result = photo === "posted" ? "posted"
@@ -1988,6 +2015,103 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     const ok = result === "posted";
     if (result === "unknown") console.warn("WhatsApp did not confirm the Status post; it will not be recorded as posted or retried immediately.");
     await callServiceApi(apiUrl, apiToken, "/api/whatsapp/status/posted", { id: post.id, messageId, ok }).catch(() => undefined);
+  };
+
+  // After a deploy that changes how Status is sent, one private test post (only Ava's own phone gets it)
+  // tells us at once whether WhatsApp accepts the format, instead of waiting for the next daily tip.
+  const STATUS_SELF_TEST_VERSION = "lid-media-noaddr-1";
+  const statusSelfTest = async (socket: WASocket): Promise<void> => {
+    if (!sessionStore || !statusPostsEnabled) return;
+    if ((await sessionStore.read("status-self-test").catch(() => null)) === STATUS_SELF_TEST_VERSION) return;
+    await sessionStore.writeMany([["status-self-test", STATUS_SELF_TEST_VERSION]]).catch(() => undefined);
+    try {
+      const sent = await postStatusByLid(socket, { text: "✅ Status check: Ava can post here. Only this phone received this one; you can delete it.", backgroundColor: "#0B3D2E", font: 1 } as AnyMessageContent, [], { selfOnly: true });
+      console.info(`Status self-test accepted by WhatsApp (${sent.devices} own devices).`);
+      // The real posts failed until this fix, so post today's tip now rather than waiting for tomorrow.
+      const next = await callServiceApi<{ post: { id: string; kind: string; caption: string; imageBase64: string } | null; audience?: string[] }>(
+        apiUrl, apiToken, "/api/whatsapp/status/next", { force: "tip" }, 120_000,
+      ).catch(() => null);
+      if (next?.post) await postToStatus(socket, next.post, next.audience ?? []);
+    } catch (error) {
+      console.warn(`Status self-test failed: ${describeWaError(error)}`);
+    }
+  };
+
+  // Saving numbers, the one-time group intro and the weekly "save my number" ask run on their own
+  // timer so a slow, spaced-out batch never delays reminders.
+  let contactBusy = false;
+  let contactSavingBroken = false;
+  let lastOutreachAt = 0;
+  let backfilledAudience = false;
+  const contactWork = async (socket: WASocket): Promise<void> => {
+    if (contactBusy || stopping || status.state !== "connected") return;
+    contactBusy = true;
+    try {
+      await contactBook.load();
+      if (!backfilledAudience) {
+        const known = await callServiceApi<{ people: Array<{ jid: string; lastSeenAt: number }> }>(apiUrl, apiToken, "/api/whatsapp/status/audience", {}).catch(() => null);
+        if (known) {
+          backfilledAudience = true;
+          for (const person of known.people) contactBook.noteKnown(person.jid, person.lastSeenAt);
+        }
+      }
+      const now = Date.now();
+      if (!contactSavingBroken) {
+        for (const record of contactBook.all().filter((item) => needsSaving(item, now)).slice(0, 5)) {
+          const name = savedContactName(record);
+          try {
+            await socket.addOrEditContact(record.pn!, { fullName: name, firstName: name.split(" ")[0], saveOnPrimaryAddressbook: true, pnJid: record.pn, ...(record.lid ? { lidJid: record.lid } : {}) });
+            contactBook.update(record, { savedAt: Date.now(), savedName: name, saveFailedAt: undefined });
+            console.info("Saved a contact to Ava's address book.");
+          } catch (error) {
+            contactBook.update(record, { saveFailedAt: Date.now() });
+            const reason = describeWaError(error);
+            console.warn(`Could not save a contact: ${reason}`);
+            if (/app state key/i.test(reason)) { contactSavingBroken = true; console.warn("Contact saving is off until the next restart: this linked device has no app-state key yet."); break; }
+          }
+          await delay(2_000);
+        }
+      }
+      // Intros and weekly asks: daytime only, a few at a time, spaced out so it never looks like a blast.
+      if (!isQuietHours() && now - lastOutreachAt > 20 * 60_000) {
+        lastOutreachAt = now;
+        const me = socket.user?.id ? bareUser(socket.user.id) : "";
+        const due: Array<{ record: ContactRecord; kind: "intro" | "nudge" }> = [];
+        for (const record of contactBook.all()) {
+          if (dueForIntro(record, now)) due.push({ record, kind: "intro" });
+          else if (dueForNudge(record, now)) due.push({ record, kind: "nudge" });
+        }
+        for (const { record, kind } of due.slice(0, 6)) {
+          if (stopping || status.state !== "connected") break;
+          const to = record.pn ?? record.lid;
+          if (!to) continue;
+          const text = kind === "intro"
+            ? introMessage(record.name, record.groupJid ? await groupName(socket, record.groupJid).catch(() => undefined) : undefined)
+            : nudgeMessage(record.name);
+          try {
+            void socket.sendPresenceUpdate("composing", to).catch(() => undefined);
+            await delay(2_000);
+            await sendText(socket, to, text);
+            if (me) await socket.sendMessage(to, { contacts: { displayName: "Ava - Is It Real", contacts: [{ vcard: avaVcard(me) }] } });
+            contactBook.update(record, kind === "intro" ? { introAt: Date.now() } : { nudges: [...record.nudges, Date.now()] });
+            recordAssistantTurn(to, [record.pn, record.lid].filter((id): id is string => Boolean(id) && id !== to), kind === "intro"
+              ? `(I messaged them privately for the first time after we chatted in a group.)\n${text}`
+              : `(Weekly reminder I sent, asking them to save my number so they can see my Status.)\n${text}`);
+            console.info(kind === "intro" ? "Sent a one-time intro DM to someone from a group." : "Asked someone to save Ava's number.");
+          } catch (error) {
+            console.warn(`Could not send a ${kind}: ${describeWaError(error)}`);
+          } finally {
+            void socket.sendPresenceUpdate("paused", to).catch(() => undefined);
+          }
+          await delay(25_000 + Math.floor(Math.random() * 20_000));
+        }
+      }
+    } catch (error) {
+      console.warn(`Contact book work failed: ${describeWaError(error)}`);
+    } finally {
+      await contactBook.flush().catch(() => undefined);
+      contactBusy = false;
+    }
   };
 
   const lease = sessionStore ? new SessionLease(sessionStore, `${process.env.RENDER_INSTANCE_ID || "local"}-${randomUUID()}`) : undefined;
@@ -2038,6 +2162,9 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         presenceTimer = setInterval(() => { void socket.sendPresenceUpdate("available").catch(() => undefined); }, 4 * 60_000);
         clearInterval(proactiveTimer);
         proactiveTimer = setInterval(() => { void proactiveTick(socket).catch(() => undefined); }, 60_000);
+        clearInterval(contactTimer);
+        contactTimer = setInterval(() => { void contactWork(socket); }, 60_000);
+        setTimeout(() => { void statusSelfTest(socket); }, 45_000);
         if (broadcast) setTimeout(() => { void runBroadcast(socket); }, 30_000);
         // Catch up after Baileys has replayed offline messages, then keep scanning unfinished DMs.
         clearTimeout(initialRecoveryTimer);
@@ -2069,6 +2196,15 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         }
       }
     });
+    // A view receipt on one of her Status posts means they have her number saved: stop asking them.
+    socket.ev.on("message-receipt.update", (updates) => {
+      let viewed = 0;
+      for (const { key, receipt } of updates) {
+        if (key.remoteJid !== "status@broadcast" || !receipt.readTimestamp || !receipt.userJid) continue;
+        if (contactBook.markViewedStatus(receipt.userJid)) viewed += 1;
+      }
+      if (viewed) console.info(`${viewed} new ${viewed === 1 ? "person has" : "people have"} seen Ava's Status.`);
+    });
     socket.ev.on("messages.upsert", ({ type, messages }) => {
       for (const message of messages) if (message.key.fromMe) rememberSent(message);
       // "append" carries messages that arrived while the bot was offline or reconnecting: answer those
@@ -2090,6 +2226,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     activeSocket = undefined;
     clearInterval(presenceTimer);
     clearInterval(proactiveTimer);
+    clearInterval(contactTimer);
     reportStatus({ state: "reconnecting", connectedSince: null });
     console.warn(`WhatsApp disconnected; reconnecting in ${Math.ceil(reconnectDelay / 1_000)} second(s).`);
     await delay(reconnectDelay);

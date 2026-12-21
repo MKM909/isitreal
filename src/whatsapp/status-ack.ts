@@ -3,7 +3,7 @@ import type { EventEmitter } from "node:events";
 const MESSAGE_ACK_EVENT = "CB:ack,class:message";
 
 export class StatusAckError extends Error {
-  constructor(readonly outcome: "rejected" | "unknown", message: string) {
+  constructor(readonly outcome: "rejected" | "unknown", message: string, readonly code?: string) {
     super(message);
     this.name = "StatusAckError";
   }
@@ -37,7 +37,7 @@ export function createStatusAckWaiter(ws: EventEmitter, messageId: string, timeo
     onAck = (node) => {
       if (!isRecord(node) || !isRecord(node.attrs) || node.attrs.id !== messageId) return;
       finish(node.attrs.error
-        ? new StatusAckError("rejected", "WhatsApp rejected the Status message.")
+        ? new StatusAckError("rejected", `WhatsApp rejected the Status message (error ${String(node.attrs.error)}).`, String(node.attrs.error))
         : undefined);
     };
     ws.on(MESSAGE_ACK_EVENT, onAck);

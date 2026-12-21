@@ -11,7 +11,7 @@ const STATUS = "status@broadcast";
  * Waits for WhatsApp's server acknowledgement before reporting success. Returns the message id and
  * how many viewer devices it was encrypted for.
  */
-export async function postStatusByLid(socket: WASocket, content: AnyMessageContent, viewerJids: string[]): Promise<{ id: string; devices: number; viewers: number }> {
+export async function postStatusByLid(socket: WASocket, content: AnyMessageContent, viewerJids: string[], options: { selfOnly?: boolean } = {}): Promise<{ id: string; devices: number; viewers: number }> {
   const me = socket.authState.creds.me;
   if (!me?.id || !me.lid) throw new Error("Not signed in with a LID yet.");
   const meLid = `${jidDecode(me.lid)!.user}@lid`;
@@ -54,7 +54,8 @@ export async function postStatusByLid(socket: WASocket, content: AnyMessageConte
       for (const jid of batch) await socket.assertSessions([jid], false).then(() => ready.push(jid), () => undefined);
     }
   }
-  if (ready.filter((jid) => jidDecode(jid)?.user !== jidDecode(meLid)!.user).length === 0) throw new Error("No viewer could be set up.");
+  if (!options.selfOnly && ready.filter((jid) => jidDecode(jid)?.user !== jidDecode(meLid)!.user).length === 0) throw new Error("No viewer could be set up.");
+  if (ready.length === 0) throw new Error("No device could be set up.");
 
   const built = await generateWAMessage(STATUS, content, { userJid: me.id, upload: socket.waUploadToServer, logger: undefined as never });
   const message = built.message!;
@@ -66,7 +67,8 @@ export async function postStatusByLid(socket: WASocket, content: AnyMessageConte
   }, media);
   const stanza: BinaryNode = {
     tag: "message",
-    attrs: { id, to: STATUS, type: "text", addressing_mode: "lid" },
+    // Same shape current WhatsApp clients use for Status: no addressing_mode, and photos are "media".
+    attrs: { id, to: STATUS, type: media ? "media" : "text" },
     content: [
       { tag: "participants", attrs: {}, content: nodes },
       { tag: "enc", attrs: { v: "2", type: "skmsg", ...(media ?? {}) }, content: ciphertext },
