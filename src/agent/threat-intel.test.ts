@@ -20,7 +20,7 @@ function fakeFetch(rdap: { status: number; registered?: string }, safeBrowsing?:
 test("flags brand-new and unregistered domains and brand impersonation", async () => {
   delete process.env.GOOGLE_SAFE_BROWSING_API_KEY;
   const fresh = await checkThreatIntel("https://cbn-relief-ng.site/claim", { fetchImpl: fakeFetch({ status: 200, registered: "2026-12-10T00:00:00Z" }), now: () => NOW });
-  assert.ok(fresh.warnings.some((w) => /created only 9 day/.test(w)));
+  assert.ok(fresh.warnings.some((w) => /registered only 9 day/.test(w)));
   assert.ok(fresh.warnings.some((w) => /not that organisation's official website/.test(w)));
   const missing = await checkThreatIntel("https://nothing-here.site", { fetchImpl: fakeFetch({ status: 404 }), now: () => NOW });
   assert.ok(missing.warnings.some((w) => /not registered/.test(w)));
@@ -34,4 +34,31 @@ test("reports clean checks for an old official domain, and Safe Browsing hits as
   const listed = await checkThreatIntel("https://evil.example", { fetchImpl: fakeFetch({ status: 200, registered: "2020-01-01T00:00:00Z" }, { matches: [{ threatType: "SOCIAL_ENGINEERING" }] }), now: () => NOW });
   assert.ok(listed.blocklisted);
   delete process.env.GOOGLE_SAFE_BROWSING_API_KEY;
+});
+
+test("reports when age and threat-list checks were unavailable instead of implying they were clean", async () => {
+  delete process.env.GOOGLE_SAFE_BROWSING_API_KEY;
+  const result = await checkThreatIntel("https://unknown.example", {
+    fetchImpl: (async () => new Response("unavailable", { status: 503 })) as typeof fetch,
+    now: () => NOW,
+  });
+
+  assert.ok(result.unavailableChecks?.some((check) => /registration age/i.test(check)));
+  assert.ok(result.unavailableChecks?.some((check) => /threat.?list/i.test(check)));
+  assert.equal(result.cleanChecks.length, 0);
+});
+
+test("recognizes Claude first-party domains without accepting lookalike subdomains", async () => {
+  delete process.env.GOOGLE_SAFE_BROWSING_API_KEY;
+  const official = await checkThreatIntel("https://claude.com/contact-sales/claude-for-oss", {
+    fetchImpl: fakeFetch({ status: 200, registered: "1993-01-01T00:00:00Z" }), now: () => NOW,
+  });
+  const lookalike = await checkThreatIntel("https://claude.com.attacker.example/login", {
+    fetchImpl: fakeFetch({ status: 200, registered: "2026-12-01T00:00:00Z" }), now: () => NOW,
+  });
+
+  assert.equal(official.officialOrganization, "Claude / Anthropic");
+  assert.ok(official.cleanChecks.some((check) => /official Claude \/ Anthropic website/i.test(check)));
+  assert.equal(lookalike.officialOrganization, undefined);
+  assert.ok(lookalike.warnings.some((warning) => /not that organisation's official website/i.test(warning)));
 });

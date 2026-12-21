@@ -14,7 +14,7 @@ import { normalizePresentationPreferences } from "./personalization";
 
 const requestSchema = z.object({
   text: z.string().trim().max(8_000).default(""),
-  urls: z.array(z.string().url().max(2_000).refine(isHttpUrl, "Only HTTP and HTTPS links can be checked.")).max(3).optional(),
+  urls: z.array(z.string().url().max(2_000).refine(isHttpUrl, "Only HTTP and HTTPS links can be checked.")).max(8).optional(),
   language: z.string().trim().min(2).max(80).optional(),
   region: z.string().trim().min(2).max(80).optional(),
   reportedAction: z.enum(["none", "clicked_link", "entered_personal_info", "shared_code", "paid_money"]).default("none"),

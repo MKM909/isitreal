@@ -1,6 +1,6 @@
 import Image from "next/image";
 import type { ReactNode } from "react";
-import { siteConfig } from "@/lib/site-config";
+import { siteConfig, sitePath } from "@/lib/site-config";
 
 const serif = { fontFamily: "var(--font-lora), Georgia, serif" };
 const sans = { fontFamily: "var(--font-inter), sans-serif" };
@@ -24,7 +24,7 @@ function Phone({ children }: { children: ReactNode }) {
 function AvaAvatar({ size = 26 }: { size?: number }) {
   return (
     <span className="relative shrink-0 overflow-hidden rounded-full bg-white ring-1 ring-black/5" style={{ width: size, height: size }}>
-      <Image src="/paidup_icon.svg" alt="" fill sizes={`${size}px`} className="object-contain p-[2px]" />
+      <Image src={sitePath("/paidup_icon.svg")} alt="" fill sizes={`${size}px`} className="object-contain p-[2px]" />
     </span>
   );
 }

@@ -3,6 +3,58 @@ export interface ParsedWhatsAppMessage {
   isImage: boolean;
 }
 
+export const MAX_WHATSAPP_TEXT_CHARS = 8_000;
+
+export function limitWhatsAppText(text: string): string {
+  return text.slice(0, MAX_WHATSAPP_TEXT_CHARS);
+}
+
+/** Splits replies into short WhatsApp bubbles without dropping the end of a long answer. */
+export function splitBubbles(reply: string, maxChars = 360, maxWords = 45): string[] {
+  const sections = reply.split(/^\s*-{3,}\s*$|[ \t]+-{3}[ \t]+/m).map((part) => part.trim()).filter(Boolean);
+  const output: string[] = [];
+
+  for (const section of sections) {
+    const sentences = section.replace(/\s+/g, " ").split(/(?<=[.!?])\s+/).filter(Boolean);
+    let current = "";
+    let currentWords = 0;
+    let currentSentences = 0;
+    const flush = () => {
+      if (current) output.push(current);
+      current = "";
+      currentWords = 0;
+      currentSentences = 0;
+    };
+
+    for (const sentence of sentences) {
+      const fragments: string[] = [];
+      let fragment = "";
+      let fragmentWords = 0;
+      for (const word of sentence.split(/\s+/)) {
+        if (fragment && (fragment.length + word.length + 1 > maxChars || fragmentWords >= maxWords)) {
+          fragments.push(fragment);
+          fragment = "";
+          fragmentWords = 0;
+        }
+        fragment += `${fragment ? " " : ""}${word}`;
+        fragmentWords += 1;
+      }
+      if (fragment) fragments.push(fragment);
+
+      for (const part of fragments) {
+        const words = part.split(/\s+/).length;
+        if (current && (current.length + part.length + 1 > maxChars || currentWords + words > maxWords || currentSentences >= 3)) flush();
+        current += `${current ? " " : ""}${part}`;
+        currentWords += words;
+        currentSentences += 1;
+      }
+    }
+    flush();
+  }
+
+  return output.length ? output : [reply.trim()];
+}
+
 /** Returns a real inbound WAMessage for Baileys' quoted-message context; recovery prompts are synthetic. */
 export function quoteSourceMessage<T extends { key: { id?: string | null } }>(message: T): T | undefined {
   return message.key.id?.startsWith("catchup-") ? undefined : message;
@@ -20,7 +72,7 @@ export function parseWhatsAppMessageContent(input: unknown): ParsedWhatsAppMessa
       asRecord(asRecord(content.documentWithCaptionMessage).message).conversation,
     );
     const isImage = Boolean(content.imageMessage || asRecord(content.viewOnceMessageV2).imageMessage);
-    if (text) return { text: text.trim().slice(0, 8_000) || null, isImage };
+    if (text) return { text: limitWhatsAppText(text.trim()) || null, isImage };
 
     const wrapped = [content.ephemeralMessage, content.viewOnceMessage, content.viewOnceMessageV2, content.viewOnceMessageV2Extension]
       .map((value) => asRecord(value).message)
@@ -85,44 +137,51 @@ export function findAudioMessage(input: unknown): { mimeType: string; seconds: n
 
 export function collectHttpUrls(text: string): string[] {
   const matches = text.match(/https?:\/\/[^\s<>"']+/gi) ?? [];
-  return [...new Set(matches.map((url) => url.replace(/[),.!?;:]+$/g, "")))].slice(0, 3);
+  return [...new Set(matches.map((url) => url.replace(/[),.!?;:]+$/g, "")))].slice(0, 8);
 }
 
 export function formatInvestigationReply(result: {
   summary: string;
   claims: Array<{ claim: string; finding: string; explanation: string; confidence: { level: string; score?: number } }>;
-  links: Array<{ url: string; risk: string; summary: string }>;
+  links: Array<{ url: string; risk: string; summary: string; destinationStatus?: number; officialOrganization?: string; rootDomain?: string; parentSiteReferencesLink?: boolean }>;
   sources: Array<{ title?: string; domain?: string; url: string }>;
   advice: string[];
   limitations: string[];
 }): string[] {
   const findingParts = [result.summary.trim()].filter(Boolean);
-  for (const claim of result.claims.slice(0, 3)) {
-    const finding = claimFindingMessage(claim.finding);
-    const explanation = sentence(claim.explanation);
-    findingParts.push(explanation ? finding + " " + explanation : finding);
-  }
-  for (const link of result.links.slice(0, 3)) {
+  const urgentLinks = result.links.filter((link) => link.risk === "malicious" || link.risk === "suspicious");
+  const otherLinks = result.links.filter((link) => link.risk !== "malicious" && link.risk !== "suspicious");
+  const appendLinkFinding = (link: typeof result.links[number]) => {
     const host = getHostname(link.url);
     const finding = linkRiskMessage(link.risk, host);
-    const summary = sentence(link.summary);
-    findingParts.push(summary ? finding + " " + summary : finding);
+    const summary = sentence(link.summary.slice(0, result.links.length > 3 ? 180 : 1_000));
+    const official = link.officialOrganization ? `This is on an official ${link.officialOrganization} website. ` : "";
+    const referenced = link.parentSiteReferencesLink && link.rootDomain ? `The main ${link.rootDomain} website links to this page. ` : "";
+    findingParts.push(official + referenced + (summary ? finding + " " + summary : finding));
+  };
+  urgentLinks.slice(0, 8).forEach(appendLinkFinding);
+  for (const claim of result.claims.slice(0, 8)) {
+    const finding = claimFindingMessage(claim.finding);
+    const explanation = sentence(claim.explanation.slice(0, result.claims.length > 3 ? 220 : 1_000));
+    const label = result.claims.length > 1 ? sentence(claim.claim.slice(0, 100)) + " " : "";
+    findingParts.push(label + (explanation ? finding + " " + explanation : finding));
   }
-  const checkedDomains = [...new Set(result.sources.slice(0, 4).map((source) => source.domain || getHostname(source.url)))];
+  otherLinks.slice(0, Math.max(0, 8 - urgentLinks.length)).forEach(appendLinkFinding);
+  const checkedDomains = [...new Set(result.sources.slice(0, 8).map((source) => source.domain || getHostname(source.url)))];
   if (checkedDomains.length > 0) {
     findingParts.push("I checked sources from " + naturalList(checkedDomains) + ".");
   }
   if (findingParts.length === 0) findingParts.push("I couldn’t find enough information to verify this yet.");
 
-  const messages = [boundedWhatsAppMessage(uniqueSentences(findingParts.join(" ")))];
+  const messages = splitFindingMessages(findingParts);
   const advice = result.advice.slice(0, 4).map(sentence).filter(Boolean);
   if (advice.length > 0) {
-    messages.push(boundedWhatsAppMessage("Here’s what I’d do next: " + advice.join(" ")));
+    messages.push(...splitFindingMessages(["Here’s what I’d do next:", ...advice]));
   }
 
   const limitations = result.limitations.slice(0, 2).map(sentence).filter((line) => line && !INTERNAL_JARGON.test(line));
   if (limitations.length > 0) {
-    messages.push(boundedWhatsAppMessage("One thing to keep in mind: " + limitations.join(" ")));
+    messages.push(...splitFindingMessages(["One thing to keep in mind:", ...limitations]));
   }
   if (result.links.some((link) => link.risk === "malicious" || link.risk === "suspicious")) {
     // Its own message, after the findings, so it reads like a friend checking in.
@@ -131,7 +190,53 @@ export function formatInvestigationReply(result: {
   return messages;
 }
 
-const INTERNAL_JARGON = /investigator|synthesis|incomplete result|specialist|index/i;
+function splitFindingMessages(parts: string[]): string[] {
+  const messages: string[] = [];
+  let current: string[] = [];
+  let length = 0;
+  for (const part of parts.flatMap((value) => splitLongText(value, 650))) {
+    const addedLength = part.length + (current.length ? 1 : 0);
+    if (current.length && length + addedLength > 650) {
+      messages.push(boundedWhatsAppMessage(uniqueSentences(current.join(" "))));
+      current = [];
+      length = 0;
+    }
+    current.push(part);
+    length += part.length + (current.length > 1 ? 1 : 0);
+  }
+  if (current.length) messages.push(boundedWhatsAppMessage(uniqueSentences(current.join(" "))));
+  const readable = messages.filter(Boolean).flatMap((message) => splitBubbles(message));
+  return readable.length ? readable : ["I couldn’t find enough information to verify this yet."];
+}
+
+function splitLongText(value: string, max: number): string[] {
+  const sentences = value.trim().split(/(?<=[.!?])\s+/).filter(Boolean);
+  const output: string[] = [];
+  let current = "";
+  for (const sentence of sentences) {
+    if (sentence.length <= max) {
+      if (current && current.length + sentence.length + 1 > max) {
+        output.push(current);
+        current = sentence;
+      } else current += `${current ? " " : ""}${sentence}`;
+      continue;
+    }
+    if (current) output.push(current);
+    current = "";
+    let fragment = "";
+    for (const word of sentence.split(/\s+/)) {
+      if (fragment && fragment.length + word.length + 1 > max) {
+        output.push(fragment);
+        fragment = word;
+      } else fragment += `${fragment ? " " : ""}${word}`;
+    }
+    current = fragment;
+  }
+  if (current) output.push(current);
+  return output.length ? output : [value];
+}
+
+const INTERNAL_JARGON = /investigator|synthesis|incomplete result|specialist|index|web search|destination retrieval|reliably separated into claims|research plan|retrieval pipeline/i;
 
 function uniqueSentences(text: string): string {
   const seen = new Set<string>();
@@ -298,6 +403,18 @@ export function looksLikeFollowUp(text: string | null | undefined): boolean {
   if (!said || said.split(/\s+/).length > 60) return false;
   return /\?/.test(said)
     || /(^|[^\p{L}])(yes|yeah|yh|ya|yep|sure|you|your|u|ur|una|yourself|thanks|thank you|thank u|thx|tnx|nice one|what about|how about|and if|but if|explain|tell me|abeg|pls|please)(?![\p{L}])/iu.test(said);
+}
+
+/** Whether a sender's short-lived group conversation with Ava is still active. */
+export function isGroupFollowUp(input: {
+  windowOpen: boolean;
+  hasContent: boolean;
+  quotedMessage: boolean;
+  repliedToBot: boolean;
+  text: string | null | undefined;
+}): boolean {
+  return input.windowOpen && input.hasContent
+    && (!input.quotedMessage || input.repliedToBot || looksLikeFollowUp(input.text));
 }
 
 /** Contact cards in a message: name and international phone digits (from the vCard). */

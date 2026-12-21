@@ -2,7 +2,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Login02Icon } from "@hugeicons/core-free-icons";
-import { siteConfig } from "../lib/site-config";
+import { siteConfig, sitePath } from "../lib/site-config";
 
 export const Navigation = () => {
   return (
@@ -15,10 +15,10 @@ export const Navigation = () => {
 
         {/* ── Left: Brand ── */}
         <div className="flex items-center min-w-0 sm:min-w-[120px]">
-          <Link href="/" aria-label="Is It Real? home" className="flex items-center gap-2 group">
+          <Link href="/" aria-label={`${siteConfig.brandName} home`} className="flex items-center gap-2 group">
             <Image
-              src="/paidup_icon.svg"
-              alt="Is It Real?"
+              src={sitePath("/paidup_icon.svg")}
+              alt={`${siteConfig.brandName} mascot`}
               width={54}
               height={44}
               className="h-9 w-auto object-contain sm:h-8 transition-transform group-hover:scale-105"

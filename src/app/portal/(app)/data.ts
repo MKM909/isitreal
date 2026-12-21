@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { sitePath } from "@/lib/site-config";
 
 import { normalizePresentationPreferences } from "@/agent/personalization";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -29,7 +30,7 @@ export function defaultProfile(): ProfileRow {
 export async function getPortalContext() {
   const supabase = await createSupabaseServerClient();
   const { data: { user } } = await supabase.auth.getUser();
-  if (!user) redirect("/portal/sign-in");
+  if (!user) redirect(sitePath("/portal/sign-in"));
   const { data } = await supabase.from("profiles")
     .select("display_name,language,region,explanation_detail,topics,community_opt_in,alert_preferences")
     .eq("id", user.id).maybeSingle();

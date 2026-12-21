@@ -35,6 +35,44 @@ test("uses Brave when configured and discards malformed or duplicate results", a
   assert.equal(results[0]?.provider, "brave");
 });
 
+test("rotates through multiple Brave keys when one key is rate limited", async () => {
+  const usedKeys: string[] = [];
+  const search = new WebSearchService({
+    disableBing: true,
+    braveApiKey: "first-test-key,second-test-key",
+    fetchImpl: async (_input, init) => {
+      const key = new Headers(init?.headers).get("x-subscription-token") ?? "";
+      usedKeys.push(key);
+      if (key === "first-test-key") return new Response("rate limited", { status: 429 });
+      return new Response(JSON.stringify({ web: { results: [{ title: "The source", url: "https://example.org/source", description: "Evidence" }] } }), { status: 200 });
+    },
+  });
+
+  const results = await search.search("a public claim");
+
+  assert.deepEqual(usedKeys, ["first-test-key", "second-test-key"]);
+  assert.equal(results[0]?.provider, "brave");
+});
+
+test("falls back to Bing when Brave returns an empty result list", async () => {
+  const rss = "<rss><channel><item><title>NERSI official announcement</title><link>https://services.gov.ng/news/nersi</link><description>Official notice</description></item></channel></rss>";
+  const search = new WebSearchService({
+    braveApiKey: "test-brave-key",
+    fetchImpl: async (input) => {
+      const url = new URL(String(input));
+      if (url.hostname === "api.search.brave.com") return new Response(JSON.stringify({ web: { results: [] } }), { status: 200 });
+      if (url.hostname === "www.bing.com" && url.searchParams.has("format")) return new Response(rss, { status: 200 });
+      if (url.hostname === "news.google.com") return new Response("<rss><channel></channel></rss>", { status: 200 });
+      if (url.hostname === "en.wikipedia.org") return new Response(JSON.stringify({ pages: [] }), { status: 200 });
+      return new Response("<html></html>", { status: 200 });
+    },
+  });
+
+  const results = await search.search("NERSI official announcement");
+  assert.equal(results[0]?.provider, "bing");
+  assert.match(results[0]?.url ?? "", /services\.gov\.ng/);
+});
+
 test("uses the DuckDuckGo HTML fallback when Brave is not configured", async () => {
   let requestHost = "";
   const search = new WebSearchService({

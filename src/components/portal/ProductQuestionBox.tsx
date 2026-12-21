@@ -5,6 +5,7 @@ import { ArrowUp, CircleAlert } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { sitePath } from "@/lib/site-config";
 
 const SUGGESTIONS = [
   "How does Ava decide how sure it is?",
@@ -27,7 +28,7 @@ export function ProductQuestionBox() {
     setAsked(trimmed);
     setBusy(true);
     try {
-      const response = await fetch("/api/assistant/answers", {
+      const response = await fetch(sitePath("/api/assistant/answers"), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ question: trimmed }),

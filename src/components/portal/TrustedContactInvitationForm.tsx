@@ -11,6 +11,7 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
+import { sitePath } from "@/lib/site-config";
 
 const OPTIONS = [
   { key: "alertHighRisk", label: "High-risk results", hint: "When Ava finds something dangerous in a message I check." },
@@ -39,7 +40,7 @@ export function TrustedContactInvitationForm() {
     setInviteUrl("");
     setCopied(false);
     try {
-      const response = await fetch("/api/trusted-contact-invitations", {
+      const response = await fetch(sitePath("/api/trusted-contact-invitations"), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({

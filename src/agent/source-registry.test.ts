@@ -59,6 +59,17 @@ test("does not apply the Nigerian source registry to a different region", () => 
   assert.equal(buildSourceSearchPlan("A claim", "Ghana"), undefined);
 });
 
+test("does not route an explicitly international opportunity through Nigerian government sites", () => {
+  assert.equal(
+    buildSourceSearchPlan("AUC Venture Lab offers an accelerator for early startups in Egypt", "Nigeria"),
+    undefined,
+  );
+  assert.equal(
+    buildSourceSearchPlan("develoPPP Ventures offers funding to startups in Egypt and Nigeria", "Nigeria"),
+    undefined,
+  );
+});
+
 test("classifies the gov.ng namespace apex and INEC's official domain correctly", () => {
   assert.equal(isNigerianOfficialSource("gov.ng"), true);
   assert.equal(isNigerianOfficialSource("www.gov.ng"), true);

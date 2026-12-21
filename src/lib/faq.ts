@@ -10,7 +10,7 @@ export const FAQS: { q: string; a: string }[] = [
   },
   {
     q: "Can Ava check screenshots?",
-    a: "Yes, through the web portal for now. On WhatsApp, send the text or the link itself. Screenshot checks on WhatsApp are coming.",
+    a: "Yes. Send Ava an image or screenshot on WhatsApp and she can read and check it. You can also submit a screenshot through the web portal.",
   },
   {
     q: "Can I add Ava to my family group?",
@@ -26,7 +26,7 @@ export const FAQS: { q: string; a: string }[] = [
   },
   {
     q: "What languages does Ava speak?",
-    a: "English today. Nigerian Pidgin is being tested and comes next.",
+    a: "Ava can reply in English or Nigerian Pidgin. Choose your preferred language in the web portal.",
   },
 ];
 

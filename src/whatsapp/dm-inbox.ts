@@ -64,13 +64,21 @@ function isStoredEntry<T>(value: unknown): value is StoredDmInboxEntry<T> {
  * so another message from the same chat cannot overwrite it. Retries use exponential backoff.
  */
 export class DurableDmInbox<T = unknown> {
+  private readonly forgottenAt = new Map<string, number>();
+
   constructor(
     private readonly store: DmInboxStore,
     private readonly retryBaseMs = 30_000,
     private readonly retryMaxMs = 15 * 60_000,
   ) {}
 
-  async save(jid: string, id: string, stored: T, receivedAt: number): Promise<DmInboxEntry<T>> {
+  isForgottenMessage(jid: string, receivedAt: number): boolean {
+    const boundary = this.forgottenAt.get(jid);
+    return boundary !== undefined && receivedAt <= boundary;
+  }
+
+  async save(jid: string, id: string, stored: T, receivedAt: number): Promise<DmInboxEntry<T> | null> {
+    if (this.isForgottenMessage(jid, receivedAt)) return null;
     const key = inboxKey(jid, id);
     const existing = (await this.store.readMany([key])).get(key);
     if (isStoredEntry<T>(existing)) return { key, ...existing };
@@ -85,7 +93,20 @@ export class DurableDmInbox<T = unknown> {
       stored,
     };
     await this.store.writeMany([[key, entry]]);
+    // A concurrent forget may have started while the store write was in flight. Remove the
+    // stale record after the write too, so it cannot survive or be recovered later.
+    if (this.isForgottenMessage(jid, receivedAt)) {
+      await this.store.writeMany([[key, null]]);
+      return null;
+    }
     return { key, ...entry };
+  }
+
+  async forgetChat(jid: string, at = Date.now()): Promise<void> {
+    this.forgottenAt.set(jid, Math.max(at, this.forgottenAt.get(jid) ?? at));
+    const prefix = `${PREFIX}${encodeURIComponent(jid)}--`;
+    const keys = await this.store.keysWithPrefix(prefix);
+    await this.store.writeMany([...new Set([...keys, `${LEGACY_PREFIX}${jid}`])].map((key) => [key, null]));
   }
 
   async listDue(now = Date.now(), limit = 200): Promise<DmInboxEntry<T>[]> {
@@ -101,9 +122,14 @@ export class DurableDmInbox<T = unknown> {
     const values = await this.store.readMany(keys);
     const entries: DmInboxEntry<T>[] = [];
     const migrated: Array<[string, unknown]> = [];
+    const forgottenKeys: Array<[string, null]> = [];
     for (const key of keys) {
       const value = values.get(key);
       if (isStoredEntry<T>(value)) {
+        if (this.isForgottenMessage(value.jid, value.receivedAt)) {
+          forgottenKeys.push([key, null]);
+          continue;
+        }
         entries.push({ key, ...value });
         continue;
       }
@@ -112,6 +138,10 @@ export class DurableDmInbox<T = unknown> {
       const legacy = value as Partial<LegacyPending<T>>;
       const jid = key.slice(LEGACY_PREFIX.length);
       if (!jid || typeof legacy.id !== "string" || !legacy.id || typeof legacy.at !== "number" || legacy.stored === undefined) continue;
+      if (this.isForgottenMessage(jid, legacy.at)) {
+        forgottenKeys.push([key, null]);
+        continue;
+      }
       const canonicalKey = inboxKey(jid, legacy.id);
       const canonical: StoredDmInboxEntry<T> = {
         version: 1,
@@ -128,7 +158,10 @@ export class DurableDmInbox<T = unknown> {
 
     // Move old one-message-per-chat records to unique keys before returning them for processing.
     if (migrated.length) await this.store.writeMany(migrated);
-    return entries.sort((a, b) => a.receivedAt - b.receivedAt || a.key.localeCompare(b.key));
+    const staleAfterMigration = entries.filter((entry) => this.isForgottenMessage(entry.jid, entry.receivedAt)).map((entry) => [entry.key, null] as [string, null]);
+    if (forgottenKeys.length || staleAfterMigration.length) await this.store.writeMany([...forgottenKeys, ...staleAfterMigration]);
+    return entries.filter((entry) => !this.isForgottenMessage(entry.jid, entry.receivedAt))
+      .sort((a, b) => a.receivedAt - b.receivedAt || a.key.localeCompare(b.key));
   }
 
   async hasPendingForChat(jid: string, exceptId?: string): Promise<boolean> {

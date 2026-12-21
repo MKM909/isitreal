@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { CaseConversationMessage } from "@/memory/supabase-store";
+import { sitePath } from "@/lib/site-config";
 
 interface FollowUpResult {
   answer: string;
@@ -39,7 +40,7 @@ export function CaseFollowUp({ caseId, initialMessages }: { caseId: string; init
     setError("");
     setNotice(null);
     try {
-      const response = await fetch(`/api/cases/${caseId}/messages`, {
+      const response = await fetch(sitePath(`/api/cases/${caseId}/messages`), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ message, reportedAction }),

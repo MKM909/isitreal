@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { sitePath } from "@/lib/site-config";
 
 type CaseEvent =
   | { type: "progress"; message: string }
@@ -106,7 +107,7 @@ export function InvestigationComposer({ language, region }: { language: string; 
     form.set("region", region);
 
     try {
-      const response = await fetch("/api/cases", { method: "POST", body: form });
+      const response = await fetch(sitePath("/api/cases"), { method: "POST", body: form });
       if (!response.ok) {
         const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
         throw new Error(body?.error?.message ?? "The check could not be started.");

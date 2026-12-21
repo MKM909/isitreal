@@ -45,6 +45,22 @@ test("keeps the latest ten DM messages in order and uses their activity time", a
   assert.equal(active[0]?.lastActivityAt, 1_011);
 });
 
+test("keeps an older unanswered message recoverable after many later handled turns", async () => {
+  const store = new MemoryStore();
+  const ledger = new DmActivityLedger<ReturnType<typeof msg>>(store);
+  await ledger.recordInbound(jid, "missed-first", msg("missed-first"), 1_000);
+  for (let index = 0; index < 40; index += 1) {
+    const id = `answered-${index}`;
+    await ledger.recordInbound(jid, id, msg(id), 2_000 + index * 2);
+    await ledger.recordOutbound(jid, `reply-${index}`, id, 2_001 + index * 2);
+    await ledger.markHandled(jid, id);
+  }
+
+  const active = await ledger.listActive(10_000);
+  assert.deepEqual(active[0]?.unattended.map((entry) => entry.id), ["missed-first"]);
+  assert.equal(active[0]?.messages.length, 10);
+});
+
 test("marks only inbound messages with no completed handling or later quoted reply as unattended", async () => {
   const store = new MemoryStore();
   const ledger = new DmActivityLedger<ReturnType<typeof msg>>(store);
@@ -101,6 +117,31 @@ test("only considers activity from the past week and deletes expired chat record
 
 test("uses a separate fifteen-minute unattended DM scan cadence", () => {
   assert.equal(UNATTENDED_DM_SCAN_INTERVAL_MS, 15 * 60_000);
+});
+
+test("forgetting a chat removes every retained inbound message from the activity ledger", async () => {
+  const store = new MemoryStore();
+  const ledger = new DmActivityLedger<ReturnType<typeof msg>>(store);
+  await ledger.recordInbound(jid, "private-message", msg("private-message"), 1_000);
+  await ledger.recordOutbound(jid, "reply", "private-message", 1_100);
+
+  await ledger.forgetChat(jid);
+
+  assert.deepEqual(await ledger.listActive(2_000), []);
+  assert.equal((await store.keysWithPrefix("dm-activity-")).length, 0);
+});
+
+test("does not restore an old replayed DM after the person forgets the chat", async () => {
+  const store = new MemoryStore();
+  const ledger = new DmActivityLedger<ReturnType<typeof msg>>(store);
+  await ledger.recordInbound(jid, "before-forget", msg("before-forget"), 1_000);
+
+  await ledger.forgetChat(jid, 2_000);
+  await ledger.recordInbound(jid, "before-forget", msg("replayed old message"), 1_000);
+  await ledger.recordInbound(jid, "after-forget", msg("new message"), 2_100);
+
+  const active = await ledger.listActive(3_000);
+  assert.deepEqual(active[0]?.unattended.map((entry) => entry.id), ["after-forget"]);
 });
 
 test("recovery plans retain multiple DMs, skip already pending messages, and preserve arrival order", async () => {

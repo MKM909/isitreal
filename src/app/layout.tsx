@@ -4,7 +4,7 @@ import "./globals.css";
 import { SiteNavGate } from "@/components/SiteNavGate";
 import { AgentLinks } from "@/components/AgentLinks";
 import { Navigation } from "../components/Navigation";
-import { ogImage, seoDescription, siteConfig } from "../lib/site-config";
+import { absoluteSiteUrl, ogImage, seoDescription, siteConfig } from "../lib/site-config";
 import Script from "next/script";
 
 const geistSans = Geist({
@@ -28,52 +28,35 @@ const inter = Inter({
   subsets: ["latin"],
 });
 
-const title = "Is It Real? | AI Fact-Checker & Scam Detector on WhatsApp";
+const title = "Is It Real? WhatsApp Scam Checker for Nigeria";
 const shortDescription =
-  "Forward Ava a suspicious message, link or claim on WhatsApp. She checks real sources and tells you if it's real, fake or a scam, and what to do next.";
+  "Not sure if a WhatsApp message or link is real? Ask Ava for an evidence-based check, scam warning signs, and clear next steps. Free in Nigeria; no app to install.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteConfig.url),
   title: {
     default: title,
-    template: `%s | ${siteConfig.name}`,
+    template: `%s | ${siteConfig.brandName}`,
   },
   description: seoDescription,
-  applicationName: siteConfig.name,
+  applicationName: siteConfig.brandName,
   authors: [{ name: siteConfig.author.name, url: siteConfig.author.url }],
   creator: siteConfig.author.name,
   publisher: siteConfig.author.name,
   category: "technology",
-  keywords: [
-    "Is It Real",
-    "Ask Ava",
-    "AI fact checker",
-    "WhatsApp fact checker",
-    "scam checker Nigeria",
-    "fake news checker",
-    "fact check Nigeria",
-    "verify WhatsApp message",
-    "is this link safe",
-    "phishing link checker",
-    "fake job offer check",
-    "fake giveaway check",
-    "misinformation Nigeria",
-    "OTP scam",
-    "BVN scam",
-  ],
   alternates: {
-    canonical: "/",
+    canonical: siteConfig.url,
     types: {
       "text/plain": [
-        { url: "/llms.txt", title: "Machine-Readable Product Index (llms.txt)" },
-        { url: "/llms-full.txt", title: "Complete Product Dossier (llms-full.txt)" },
+        { url: absoluteSiteUrl("/llms.txt"), title: "Machine-Readable Product Index (llms.txt)" },
+        { url: absoluteSiteUrl("/llms-full.txt"), title: "Complete Product Dossier (llms-full.txt)" },
       ],
     },
   },
   openGraph: {
     type: "website",
-    url: "/",
-    siteName: siteConfig.name,
+    url: siteConfig.url,
+    siteName: siteConfig.brandName,
     title,
     description: shortDescription,
     locale: "en_NG",
@@ -81,10 +64,17 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
+    site: siteConfig.author.x,
     title,
     description: shortDescription,
     creator: siteConfig.author.x,
-    images: [ogImage.url],
+    images: [{
+      url: ogImage.url,
+      alt: ogImage.alt,
+      width: ogImage.width,
+      height: ogImage.height,
+      type: ogImage.type,
+    }],
   },
   robots: {
     index: true,

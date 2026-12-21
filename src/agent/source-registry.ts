@@ -24,6 +24,12 @@ export interface SourceSearchPlan {
 
 export function buildSourceSearchPlan(claim: string, region: string): SourceSearchPlan | undefined {
   if (!isNigeriaRegion(region)) return undefined;
+  // The reader's saved region should not redirect a clearly international programme into a
+  // Nigerian fact-check/news whitelist or a gov.ng search. Use those sources for Nigerian
+  // institutions and public announcements; named accelerator and funding programmes use their
+  // own primary organisations and broader independent coverage instead.
+  const nigeriaInstitutionOrAnnouncement = /\b(?:nigerian government|government of nigeria|federal government|state government|cbn|central bank|nimc|nin|inec|nhia|nhis|ncc|nass|senate|house of representatives|pvc|bvn)\b/i.test(claim);
+  if (!nigeriaInstitutionOrAnnouncement) return undefined;
 
   const queryTerms = cleanClaimForSearch(claim);
   const officialDomains = getRelevantNigerianOfficialDomains(claim);

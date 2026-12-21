@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 
 import { AuthForm } from "@/components/portal/AuthForm";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { sitePath } from "@/lib/site-config";
 import { getSafeNextPath } from "@/lib/trusted-contact-invitations";
 
 export const dynamic = "force-dynamic";
@@ -12,7 +13,7 @@ export default async function SignInPage({ searchParams }: { searchParams: Promi
   const next = getSafeNextPath(params.next);
   const supabase = await createSupabaseServerClient();
   const { data: { user } } = await supabase.auth.getUser();
-  if (user) redirect(next);
+  if (user) redirect(sitePath(next));
 
   return (
     <section className="mx-auto flex w-full max-w-lg flex-1 flex-col justify-center px-5 py-16">

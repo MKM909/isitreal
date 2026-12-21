@@ -58,10 +58,17 @@ function isStoredActivity<T>(value: unknown): value is StoredDmActivity<T> {
  */
 export class DmActivityLedger<T = unknown> {
   private readonly tails = new Map<string, Promise<void>>();
+  private readonly forgottenAt = new Map<string, number>();
 
   constructor(private readonly store: DmActivityStore) {}
 
+  isForgottenMessage(jid: string, receivedAt: number): boolean {
+    const boundary = this.forgottenAt.get(jid);
+    return boundary !== undefined && receivedAt <= boundary;
+  }
+
   recordInbound(jid: string, id: string, message: T, at = Date.now()): Promise<void> {
+    if (this.isForgottenMessage(jid, at)) return Promise.resolve();
     return this.mutate(jid, (record) => {
       if (record.messages.some((entry) => entry.id === id && entry.direction === "inbound")) return record;
       record.messages.push({ direction: "inbound", id, at, message, handled: false });
@@ -80,7 +87,7 @@ export class DmActivityLedger<T = unknown> {
       }
       record.lastActivityAt = Math.max(record.lastActivityAt, at);
       return this.trim(record);
-    });
+    }, false);
   }
 
   markHandled(jid: string, id: string): Promise<void> {
@@ -88,7 +95,17 @@ export class DmActivityLedger<T = unknown> {
       const inbound = record.messages.find((entry) => entry.direction === "inbound" && entry.id === id);
       if (inbound) inbound.handled = true;
       return record;
-    });
+    }, false);
+  }
+
+  async forgetChat(jid: string, at = Date.now()): Promise<void> {
+    this.forgottenAt.set(jid, Math.max(at, this.forgottenAt.get(jid) ?? at));
+    const previous = this.tails.get(jid) ?? Promise.resolve();
+    const operation = previous.then(() => this.store.writeMany([[activityKey(jid), null]]));
+    const tail = operation.then(() => undefined, () => undefined);
+    this.tails.set(jid, tail);
+    void tail.then(() => { if (this.tails.get(jid) === tail) this.tails.delete(jid); });
+    await operation;
   }
 
   /** Lists DMs active in the last week, with at most ten recent messages and missed inbound turns. */
@@ -107,10 +124,10 @@ export class DmActivityLedger<T = unknown> {
         continue;
       }
       const messages = value.messages.slice(-MAX_RECENT_MESSAGES);
-      const unattended = messages.flatMap((entry, index) => {
+      const repliedIds = new Set(value.messages.filter((entry) => entry.direction === "outbound" && entry.quotedId).map((entry) => entry.quotedId));
+      const unattended = value.messages.flatMap((entry, index) => {
         if (entry.direction !== "inbound" || entry.handled || entry.at < cutoff || entry.message === undefined) return [];
-        const laterReply = messages.slice(index + 1).some((later) => later.direction === "outbound" && later.quotedId === entry.id);
-        return laterReply ? [] : [{ ...entry, message: entry.message }];
+        return repliedIds.has(entry.id) ? [] : [{ ...entry, message: entry.message }];
       });
       active.push({ jid: value.jid, lastActivityAt: value.lastActivityAt, messages, unattended });
     }
@@ -120,15 +137,20 @@ export class DmActivityLedger<T = unknown> {
 
   private trim(record: StoredDmActivity<T>): StoredDmActivity<T> {
     record.messages.sort((a, b) => a.at - b.at);
-    record.messages = record.messages.slice(-MAX_RECENT_MESSAGES);
+    const latest = record.messages.slice(-MAX_RECENT_MESSAGES);
+    const repliedIds = new Set(record.messages.filter((entry) => entry.direction === "outbound" && entry.quotedId).map((entry) => entry.quotedId));
+    const unfinished = record.messages.filter((entry) => entry.direction === "inbound" && !entry.handled && !repliedIds.has(entry.id));
+    const keep = new Set([...unfinished, ...latest]);
+    record.messages = record.messages.filter((entry) => keep.has(entry));
     return record;
   }
 
-  private mutate(jid: string, update: (record: StoredDmActivity<T>) => StoredDmActivity<T>): Promise<void> {
+  private mutate(jid: string, update: (record: StoredDmActivity<T>) => StoredDmActivity<T>, createIfMissing = true): Promise<void> {
     const previous = this.tails.get(jid) ?? Promise.resolve();
     const operation = previous.then(async () => {
       const key = activityKey(jid);
       const stored = (await this.store.readMany([key])).get(key);
+      if (!isStoredActivity<T>(stored) && !createIfMissing) return;
       const record: StoredDmActivity<T> = isStoredActivity<T>(stored)
         ? { ...stored, messages: [...stored.messages] }
         : { version: 1, jid, lastActivityAt: 0, messages: [] };

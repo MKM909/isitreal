@@ -20,7 +20,7 @@ export interface ResearchResult {
   queries: string[];
 }
 
-const BUDGET = { totalMs: 25_000, searchMs: 8_000, fetchMs: 9_000, maxQueries: 3, maxPages: 3 };
+const BUDGET = { totalMs: 25_000, searchMs: 8_000, fetchMs: 9_000, maxQueries: 2, maxPages: 3 };
 const LOW_VALUE_HOSTS = /(?:^|\.)(?:news\.google\.com|youtube\.com|tiktok\.com|facebook\.com|instagram\.com|x\.com|twitter\.com|pinterest\.com|zhihu\.com|quora\.com|spotify\.com)$/i;
 
 export async function researchQuestion(
@@ -35,19 +35,9 @@ export async function researchQuestion(
   // "What's GTBank's customer care number?": scammers plant fake numbers, so only the official site counts.
   const wantsNumber = asksForContactNumber(question);
 
-  // 1. Plan: a few short keyword searches.
-  let queries: string[] = [];
-  try {
-    const plan = await complete(dependencies.model, {
-      purpose: "research_plan",
-      systemPrompt: `Plan web searches to answer a WhatsApp user's question. Today is ${today}; the user is in ${context.region || "Nigeria"}. Write up to ${BUDGET.maxQueries} short keyword search queries (3-8 words, no full sentences, no quotes), most useful first. Use the conversation to resolve "this"/"that".${wantsNumber ? " They want an organisation's contact number: aim at its own official website (e.g. \"GTBank official contact us page\")." : ""} One query per line, each starting with "- ".`,
-      userPrompt: `${context.conversation ? `Recent conversation:\n${context.conversation}\n\n` : ""}Question: ${question}`,
-      maxTokens: 200,
-      signal,
-    });
-    queries = plan.split("\n").map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").replace(/["“”]/g, "").trim()).filter((line) => line.length >= 3).slice(0, BUDGET.maxQueries);
-  } catch { /* fall back to the question itself */ }
-  if (queries.length === 0) queries = [question.slice(0, 120)];
+  // 1. Build short queries locally. A model call here used to sit in front of every search,
+  // adding latency before the network work even started.
+  const queries = buildResearchQueries(question, context.region || "Nigeria", wantsNumber);
 
   // 2. Search in parallel, each search time-boxed.
   const hitLists = await Promise.all(queries.map((query) => dependencies.search
@@ -74,7 +64,7 @@ export async function researchQuestion(
       .map((hit, index) => `[${pages.length + index + 1}] ${hit.title} — ${hit.url}\n${hit.description}`),
   ];
   if (evidence.length === 0) {
-    return { answer: "I tried to look that up but couldn't reach any useful results just now. Try me again in a bit?", sources: [], queries };
+    return { answer: "I couldn’t find enough reliable information to answer that just yet. Send me the exact name or link and I’ll check again.", sources: [], queries };
   }
 
   // 4. Answer from what was found, citing sources by number.
@@ -110,6 +100,17 @@ export async function researchQuestion(
     };
   }
   return { answer: answer || "I couldn't put together a clear answer from what I found.", sources, queries };
+}
+
+export function buildResearchQueries(question: string, region = "Nigeria", wantsNumber = false): string[] {
+  const base = question.trim()
+    .replace(/^(?:(?:please|can you|could you)\s+)?(?:search|look up|find out about|check online for)\s+/i, "")
+    .replace(/\s+(?:for me|online|please)[?.!]*$/i, "")
+    .replace(/\s+/g, " ")
+    .slice(0, 120);
+  if (!base) return [question.trim().slice(0, 120) || region];
+  const variants = [base, wantsNumber ? `${base} official contact` : `${base} ${region}`];
+  return [...new Set(variants.map((query) => query.trim()).filter(Boolean))].slice(0, BUDGET.maxQueries);
 }
 
 /** True for "what's the customer care number for X", "how do I call MTN", "Opay WhatsApp number". */

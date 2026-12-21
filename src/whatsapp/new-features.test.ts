@@ -6,8 +6,19 @@ import { pickTrustPages } from "@/agent/web-fetch";
 import { findContacts, findStickerMessage, hasUserContent, mentionsAvaByName, normalizePhone } from "./message-utils";
 
 test("notices when a group message calls Ava by name", () => {
-  for (const text of ["Ava what do you think?", "hey ava", "@Ava help", "thanks Ava!", "AVA."]) assert.equal(mentionsAvaByName(text), true, text);
+  for (const text of ["Ava", "Ava what do you think?", "hey ava", "@Ava", "@Ava help", "thanks Ava!", "AVA."]) assert.equal(mentionsAvaByName(text), true, text);
   for (const text of ["lava cake", "Avalanche", "java", "nobody here", ""]) assert.equal(mentionsAvaByName(text), false, text);
+});
+
+test("keeps an open group conversation across normal messages, whether or not they quote Ava", async () => {
+  const { isGroupFollowUp } = await import("./message-utils");
+  const active = { windowOpen: true, hasContent: true, text: "wait, what about the second one?", quotedMessage: false, repliedToBot: false };
+  assert.equal(isGroupFollowUp(active), true);
+  assert.equal(isGroupFollowUp({ ...active, windowOpen: false }), false);
+  assert.equal(isGroupFollowUp({ ...active, hasContent: false }), false);
+  assert.equal(isGroupFollowUp({ ...active, quotedMessage: true, repliedToBot: true }), true);
+  assert.equal(isGroupFollowUp({ ...active, quotedMessage: true, repliedToBot: false, text: "what about the second one?" }), true);
+  assert.equal(isGroupFollowUp({ ...active, quotedMessage: true, repliedToBot: false, text: "Tunde, send me the photo" }), false);
 });
 
 test("reactions, edits and receipts are not new messages; stickers and contacts are", () => {

@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { createInvitationToken } from "@/lib/trusted-contact-invitations";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { absoluteSiteUrl, siteConfig } from "@/lib/site-config";
 
 export const runtime = "nodejs";
 
@@ -33,7 +34,7 @@ export async function POST(request: Request): Promise<Response> {
     return jsonError("SELF_INVITE", "You cannot add your own account as a trusted contact.", 422);
   }
   let siteUrl: URL;
-  try { siteUrl = new URL(process.env.NEXT_PUBLIC_SITE_URL?.trim() || "http://localhost:3000"); }
+  try { siteUrl = new URL(process.env.NEXT_PUBLIC_SITE_URL?.trim() || siteConfig.url); }
   catch { return jsonError("SITE_URL_INVALID", "The portal address is not configured correctly.", 503); }
   if (process.env.NODE_ENV === "production" && siteUrl.protocol !== "https:") {
     return jsonError("SITE_URL_INVALID", "The production portal address must use HTTPS.", 503);
@@ -69,7 +70,7 @@ export async function POST(request: Request): Promise<Response> {
     return jsonError("INVITATION_CREATE_FAILED", "The invitation could not be created. Please try again.", 503);
   }
 
-  const inviteUrl = new URL("/portal/accept-invitation", siteUrl);
+  const inviteUrl = new URL(absoluteSiteUrl("/portal/accept-invitation"));
   inviteUrl.searchParams.set("token", token.token);
   return Response.json({ inviteUrl: inviteUrl.toString(), expiresAt }, { status: 201 });
 }

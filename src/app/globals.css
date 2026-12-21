@@ -117,14 +117,39 @@ html {
   mix-blend-mode: multiply;
 }
 
+.phone-screen-grain {
+  isolation: isolate;
+}
+
+.phone-screen-grain::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+  background-image: var(--grain-image);
+  background-size: 180px 180px;
+  opacity: 0.2;
+  mix-blend-mode: multiply;
+}
+
 .site-nav-header {
   position: fixed;
   top: 0;
   left: 0;
   right: 0;
-  z-index: 40;
+  z-index: 100;
   width: 100%;
   isolation: isolate;
+  background-color: #f7f7f7;
+}
+
+.site-nav-header::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
   background-color: #f7f7f7;
 }
 
@@ -139,8 +164,9 @@ html {
   pointer-events: none;
   background: linear-gradient(
     to bottom,
-    rgb(247 247 247 / 0.98) 0%,
-    rgb(247 247 247 / 0.78) 42%,
+    #f7f7f7 0%,
+    #f7f7f7 16%,
+    rgb(247 247 247 / 0.82) 48%,
     rgb(247 247 247 / 0) 100%
   );
 }

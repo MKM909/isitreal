@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { TrustedContactAcceptance } from "@/components/portal/TrustedContactAcceptance";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getSafeNextPath } from "@/lib/trusted-contact-invitations";
+import { sitePath } from "@/lib/site-config";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +19,7 @@ export default async function AcceptTrustedContactInvitationPage({
   const supabase = await createSupabaseServerClient();
   const { data: { user } } = await supabase.auth.getUser();
   const next = getSafeNextPath(`/portal/accept-invitation?token=${encodeURIComponent(token)}`);
-  if (!user) redirect(`/portal/sign-in?next=${encodeURIComponent(next)}`);
+  if (!user) redirect(sitePath(`/portal/sign-in?next=${encodeURIComponent(next)}`));
   if (!user.email) return <InvitationError message="Sign in with the email address that received this invitation." />;
 
   const tokenHash = createHash("sha256").update(token).digest("hex");

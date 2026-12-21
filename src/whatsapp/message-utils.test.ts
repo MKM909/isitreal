@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { collectHttpUrls, formatInvestigationReply, parseWhatsAppMessageContent, quoteSourceMessage } from "./message-utils";
+import { collectHttpUrls, formatInvestigationReply, limitWhatsAppText, parseWhatsAppMessageContent, quoteSourceMessage, splitBubbles } from "./message-utils";
 
 test("extracts plain, extended, captioned, and ephemeral message text", () => {
   assert.deepEqual(parseWhatsAppMessageContent({ conversation: " hello " }), { text: "hello", isImage: false });
@@ -12,6 +12,38 @@ test("extracts plain, extended, captioned, and ephemeral message text", () => {
 
 test("extracts only distinct HTTP(S) URLs and removes trailing punctuation", () => {
   assert.deepEqual(collectHttpUrls("Check https://example.com/path, and https://example.com/path!"), ["https://example.com/path"]);
+});
+
+test("keeps the full eight-thousand-character WhatsApp input limit for long forwarded lists", () => {
+  assert.equal(limitWhatsAppText("x".repeat(9_000)).length, 8_000);
+});
+
+test("splits a long conversational answer into complete, readable WhatsApp bubbles", () => {
+  const sentences = Array.from({ length: 24 }, (_, index) => `Point ${index + 1}: here is a useful explanation with a practical next step.`);
+  const reply = sentences.join(" ");
+
+  const bubbles = splitBubbles(reply);
+
+  assert.ok(bubbles.length > 3);
+  assert.ok(bubbles.every((bubble) => bubble.length <= 360));
+  assert.ok(bubbles.every((bubble) => bubble.split(/\s+/).length <= 45));
+  assert.ok(bubbles.every((bubble) => (bubble.match(/[.!?](?:\s|$)/g) ?? []).length <= 3));
+  assert.match(bubbles.join(" "), /Point 1:/);
+  assert.match(bubbles.join(" "), /Point 24:/);
+});
+
+test("keeps Ava's explicit message breaks while splitting long bubbles further", () => {
+  const bubbles = splitBubbles("First short thought.\n---\n" + "Second thought. ".repeat(50));
+
+  assert.equal(bubbles[0], "First short thought.");
+  assert.ok(bubbles.length > 2);
+  assert.ok(bubbles.every((bubble) => bubble.length <= 360));
+});
+
+test("keeps all eight links in a forwarded opportunity list", () => {
+  const urls = Array.from({ length: 8 }, (_, index) => `https://program-${index + 1}.example/apply`);
+
+  assert.deepEqual(collectHttpUrls(urls.join("\n")), urls);
 });
 
 test("quotes the exact inbound message but not a synthetic recovery prompt", () => {
@@ -36,20 +68,20 @@ test("sends a natural finding, advice, and limitations separately without repeat
   });
 
   assert.ok(Array.isArray(replies));
-  assert.equal(replies.length, 4);
-  assert.match(replies[3]!, /^Have you already opened that link/); // asked in its own message
+  assert.equal(replies.length, 5);
+  assert.match(replies.at(-1)!, /^Have you already opened that link/); // asked in its own message
   assert.match(replies[0]!, /couldn't verify|could not confirm/i);
-  assert.match(replies[0]!, /services\.gov\.ng/);
-  assert.match(replies[0]!, /punchng\.com/);
-  assert.doesNotMatch(replies[0]!, /A grant is open|34%|Is It Real check|Claim:|confidence/i);
-  assert.match(replies[1]!, /Do not enter your BVN/);
-  assert.doesNotMatch(replies[1]!, /cannot rule out/i);
-  assert.match(replies[2]!, /cannot rule out every threat/i);
+  assert.match(replies.join(" "), /services\.gov\.ng/);
+  assert.match(replies.join(" "), /punchng\.com/);
+  assert.doesNotMatch(replies.join(" "), /A grant is open|34%|Is It Real check|Claim:|confidence/i);
+  assert.match(replies[2]!, /Do not enter your BVN/);
+  assert.doesNotMatch(replies[2]!, /cannot rule out/i);
+  assert.match(replies[3]!, /cannot rule out every threat/i);
   assert.ok(replies.every((reply) => reply.length <= 3_000));
 });
 
 test("fallback reply drops repeated sentences and internal jargon", () => {
-  const [first, , last] = formatInvestigationReply({
+  const replies = formatInvestigationReply({
     summary: "I could not verify this claim from the checks I completed.",
     claims: [1, 2, 3].map(() => ({ claim: "x", finding: "unverified", explanation: "I could not complete a reliable synthesis of the sources checked.", confidence: { level: "low" } })),
     links: [{ url: "https://gifmi.site", risk: "suspicious", summary: "Warning signs found." }],
@@ -57,8 +89,62 @@ test("fallback reply drops repeated sentences and internal jargon", () => {
     advice: ["Do not share your BVN."],
     limitations: ["The lead investigator returned an incomplete result."],
   });
-  assert.equal((first!.match(/couldn’t verify this from the sources I checked/g) ?? []).length, 1);
-  assert.doesNotMatch(first!, /synthesis/);
-  assert.match(first!, /gifmi\.site has warning signs/);
-  assert.match(last!, /^Have you already opened that link/); // the click question comes on its own
+  const combined = replies.join(" ");
+  assert.equal((combined.match(/couldn’t verify this from the sources I checked/g) ?? []).length, 1);
+  assert.doesNotMatch(combined, /synthesis/);
+  assert.match(combined, /gifmi\.site has warning signs/);
+  assert.match(replies.at(-1)!, /^Have you already opened that link/); // the click question comes on its own
+});
+
+test("fallback reply hides internal search and claim-separation errors", () => {
+  const [finding] = formatInvestigationReply({
+    summary: "The message could not be reliably separated into claims, so its text was checked directly.",
+    claims: [], links: [], sources: [], advice: [],
+    limitations: ["Web search and destination retrieval returned no usable evidence, so this claim could not be verified."],
+  });
+
+  assert.doesNotMatch(finding!, /web search|destination retrieval|separated into claims/i);
+  assert.match(finding!, /couldn.t find enough information|couldn.t verify/i);
+});
+
+test("fallback reply includes each finding and link from a long opportunity list", () => {
+  const claims = Array.from({ length: 8 }, (_, index) => ({
+    claim: `Opportunity ${index + 1}`,
+    finding: index === 3 ? "outdated" : "supported",
+    explanation: `Opportunity ${index + 1} has a separate source-backed result.`,
+    confidence: { level: "medium" },
+  }));
+  const links = Array.from({ length: 8 }, (_, index) => ({
+    url: `https://program-${index + 1}.example/apply`,
+    risk: "no_known_warning_signs",
+    summary: `The destination for opportunity ${index + 1} has no known warning signs in these checks.`,
+  }));
+
+  const replies = formatInvestigationReply({
+    summary: "I checked the opportunities one by one.", claims, links, sources: [], advice: [], limitations: [],
+  });
+
+  const combined = replies.join(" ");
+  assert.match(combined, /Opportunity 8 has a separate source-backed result/);
+  assert.match(combined, /program-8\.example/);
+  assert.match(combined, /out of date/i);
+  assert.ok(replies.every((reply) => reply.length <= 360), "long findings should be split into readable WhatsApp bubbles");
+  assert.ok(replies.every((reply) => reply.split(/\s+/).length <= 45));
+  assert.ok(replies.every((reply) => (reply.match(/[.!?](?:\s|$)/g) ?? []).length <= 3));
+});
+
+test("fallback explains first-party domain and page error without calling it a scam", () => {
+  const replies = formatInvestigationReply({
+    summary: "The exact application page returned HTTP 404. That alone does not show the website is unsafe.",
+    claims: [],
+    links: [{ url: "https://deploy.nosana.com/campaigns/perks", risk: "not_checked",
+      summary: "The exact page returned HTTP 404, so I could not check what it contains. That alone does not show the website is unsafe.",
+      destinationStatus: 404, officialOrganization: "Nosana" }],
+    sources: [], advice: [], limitations: [],
+  });
+
+  const combined = replies.join(" ");
+  assert.match(combined, /official Nosana website/i);
+  assert.match(combined, /HTTP 404/i);
+  assert.doesNotMatch(combined, /appears malicious|has warning signs/i);
 });

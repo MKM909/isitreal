@@ -56,7 +56,10 @@ export interface InvestigatorResult {
   evidence: string[];
   recommendedNextChecks: string[];
   /** Independent threat checks for a link (threat lists, domain age, impersonation). */
-  threatIntel?: { blocklisted: boolean; cleanChecks: string[] };
+  threatIntel?: { blocklisted: boolean; cleanChecks: string[]; unavailableChecks?: string[]; officialOrganization?: string };
+  destinationStatus?: number;
+  rootDomain?: string;
+  parentSiteReferencesLink?: boolean;
 }
 
 export interface InvestigationProgressEvent {
@@ -97,6 +100,12 @@ export interface LinkAssessment {
   limitations: string[];
   /** Independent checks that ran and found nothing, in plain words. */
   cleanChecks?: string[];
+  /** HTTP status returned by the exact submitted page, when available. */
+  destinationStatus?: number;
+  /** First-party organisation identity established from the registered domain. */
+  officialOrganization?: string;
+  rootDomain?: string;
+  parentSiteReferencesLink?: boolean;
 }
 
 export interface InvestigationResponse {

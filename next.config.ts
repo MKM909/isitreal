@@ -24,6 +24,8 @@ const contentSecurityPolicy = [
 ].join("; ");
 
 const nextConfig: NextConfig = {
+  // PDF page OCR uses this native addon at runtime; Turbopack cannot place its .node file in an ESM chunk.
+  serverExternalPackages: ["@napi-rs/canvas"],
   poweredByHeader: false,
   images: {
     remotePatterns: [{ protocol: "https", hostname: "res.cloudinary.com" }],
@@ -33,6 +35,10 @@ const nextConfig: NextConfig = {
     minimumCacheTTL: 31536000,
     deviceSizes: [360, 480, 640, 750, 828, 1080, 1280, 1920],
     imageSizes: [48, 64, 96, 128, 256, 384],
+  },
+
+  async rewrites() {
+    return [{ source: "/blogs/:slug.md", destination: "/blog-markdown/:slug" }];
   },
 
   async headers() {
@@ -56,6 +62,11 @@ const nextConfig: NextConfig = {
         headers: [
           { key: "Cache-Control", value: "public, max-age=604800, s-maxage=31536000, stale-while-revalidate=31536000" },
         ],
+      },
+      {
+        // X should revalidate the share image when its page card is fetched again.
+        source: "/og-image-x.png",
+        headers: [{ key: "Cache-Control", value: "public, max-age=0, must-revalidate" }],
       },
     ];
   },

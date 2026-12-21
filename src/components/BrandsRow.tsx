@@ -2,6 +2,7 @@
 
 import React from "react";
 import Image from "next/image";
+import { sitePath } from "@/lib/site-config";
 
 interface Brand {
   name: string;
@@ -84,7 +85,7 @@ export default function BrandsRow() {
               className="flex items-center justify-center flex-shrink-0"
             >
               <Image
-                src={brand.src}
+                src={sitePath(brand.src)}
                 alt={brand.name}
                 width={200}
                 height={50}
@@ -106,7 +107,7 @@ export default function BrandsRow() {
               className="flex items-center justify-center flex-shrink-0"
             >
               <Image
-                src={brand.src}
+                src={sitePath(brand.src)}
                 alt={brand.name}
                 width={200}
                 height={50}

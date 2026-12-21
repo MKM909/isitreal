@@ -37,6 +37,7 @@ export class WebSearchService {
   private ddgUnavailableUntil = 0;
   private bingFailures = 0;
   private bingUnavailableUntil = 0;
+  private braveNext = 0;
 
   constructor(
     private readonly options: {
@@ -170,38 +171,47 @@ export class WebSearchService {
 
   private async searchEngines(query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
     throwIfAborted(signal);
-    const braveApiKey = this.options.braveApiKey ?? process.env.BRAVE_SEARCH_API_KEY;
-    if (braveApiKey?.trim()) {
-      try {
-        return await this.searchBrave(query, maxResults, braveApiKey.trim(), signal);
-      } catch {
-        throwIfAborted(signal);
-        // Forge falls back to DuckDuckGo when Brave is missing or unavailable.
+    const braveKeys = this.options.braveApiKey !== undefined
+      ? parseBraveKeys(this.options.braveApiKey)
+      : parseBraveKeys(`${process.env.BRAVE_SEARCH_API_KEYS ?? ""},${process.env.BRAVE_SEARCH_API_KEY ?? ""}`);
+    if (braveKeys.length) {
+      const start = this.braveNext % braveKeys.length;
+      this.braveNext += 1;
+      const rotated = [...braveKeys.slice(start), ...braveKeys.slice(0, start)];
+      for (const key of rotated) {
+        try {
+          const results = await this.searchBrave(query, maxResults, key, signal);
+          if (results.length) return results;
+        } catch {
+          throwIfAborted(signal);
+          // Try another configured key before falling back to public search providers.
+        }
+      }
+    }
+
+    if (!this.options.disableBing) {
+      const now = this.options.now ?? Date.now;
+      if (this.bingUnavailableUntil > now()) {
+        if (this.ddgUnavailableUntil > now()) throw new WebSearchError("Web search is temporarily unavailable.");
+      } else {
+        try {
+          let results = relevantHits(query, await this.searchBingHtml(query, maxResults, signal).catch(() => []));
+          if (results.length === 0) results = relevantHits(query, await this.searchBingRss(query, maxResults, signal));
+          this.bingFailures = 0;
+          if (results.length) return results;
+        } catch (error) {
+          throwIfAborted(signal);
+          this.bingFailures += 1;
+          if (this.bingFailures >= 3) {
+            this.bingUnavailableUntil = now() + 5 * 60_000;
+            this.bingFailures = 0;
+            console.warn(`Bing search failing (${error instanceof Error ? error.message : "unknown"}); using DuckDuckGo for 5 minutes.`);
+          }
+        }
       }
     }
 
     const now = this.options.now ?? Date.now;
-    // Free and key-less: Bing's RSS results feed is fast and rarely blocked, so it goes first.
-    // DuckDuckGo is only the backup, which also keeps this app from exhausting DuckDuckGo for
-    // other tools on the same network.
-    if (!this.options.disableBing && this.bingUnavailableUntil <= now()) {
-      try {
-        // The results page is the most dependable; the RSS feed is a lighter backup. Both are
-        // filtered for relevance, because Bing sometimes answers bots with unrelated filler.
-        let results = relevantHits(query, await this.searchBingHtml(query, maxResults, signal).catch(() => []));
-        if (results.length === 0) results = relevantHits(query, await this.searchBingRss(query, maxResults, signal));
-        this.bingFailures = 0;
-        if (results.length > 0) return results;
-      } catch (error) {
-        throwIfAborted(signal);
-        this.bingFailures += 1;
-        if (this.bingFailures >= 3) {
-          this.bingUnavailableUntil = now() + 5 * 60_000;
-          this.bingFailures = 0;
-          console.warn(`Bing search failing (${error instanceof Error ? error.message : "unknown"}); using DuckDuckGo for 5 minutes.`);
-        }
-      }
-    }
     if (this.ddgUnavailableUntil > now()) throw new WebSearchError("Web search is temporarily unavailable.");
     try {
       const results = await this.searchDuckDuckGoFallbacks(query, maxResults, signal);
@@ -586,6 +596,10 @@ function unwrapBingUrl(href: string): string | null {
 }
 
 const STOP_WORDS = new Set(["the", "and", "for", "with", "that", "this", "from", "are", "was", "has", "have", "will", "your", "you", "not", "but", "its", "it's", "into", "about", "official", "news", "check", "fact", "source", "nigeria", "nigerian"]);
+
+function parseBraveKeys(raw: string): string[] {
+  return [...new Set(raw.split(/[\s,;]+/).map((key) => key.trim()).filter(Boolean))];
+}
 
 /** Keeps hits that share at least one meaningful query word; drops unrelated filler. */
 export function relevantHits(query: string, hits: WebSearchHit[]): WebSearchHit[] {

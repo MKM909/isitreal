@@ -176,7 +176,9 @@ async function main(): Promise<void> {
   try {
     samples = await Promise.all(Array.from({ length: requestCount }, async (_, index) => {
       const caseId = `case-${String(index).padStart(4, "0")}`;
-      const url = `https://${caseId}.check.example/verify`;
+      // Each synthetic URL is its own registered domain. A shared parent domain would be
+      // correctly fetched as context by every investigation and trip the isolation assertion.
+      const url = `https://${caseId}.example/verify`;
       const request = new Request("http://localhost/api/investigations", {
         method: "POST",
         headers: {

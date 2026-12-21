@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { SiteFooter } from "@/components/SiteFooter";
-import { PRIVACY_SECTIONS, PRIVACY_SUMMARY, PRIVACY_UPDATED } from "@/lib/privacy";
-import { siteConfig } from "@/lib/site-config";
+import { PRIVACY_SECTIONS, PRIVACY_SUMMARY, PRIVACY_UPDATED, PRIVACY_UPDATED_ISO } from "@/lib/privacy";
+import { ogImage, siteConfig } from "@/lib/site-config";
 
 const authorLink = "text-[#00965e] underline underline-offset-2 hover:text-[#007a4c]";
 
@@ -23,9 +23,23 @@ const description =
 export const metadata: Metadata = {
   title: "Privacy Policy",
   description,
-  alternates: { canonical: "/privacy" },
-  openGraph: { title: `Privacy Policy | ${siteConfig.name}`, description, url: "/privacy" },
-  twitter: { title: `Privacy Policy | ${siteConfig.name}`, description },
+  alternates: { canonical: `${siteConfig.url}/privacy` },
+  openGraph: {
+    type: "website",
+    siteName: siteConfig.brandName,
+    title: `Privacy Policy | ${siteConfig.name}`,
+    description,
+    url: `${siteConfig.url}/privacy`,
+    images: [ogImage],
+  },
+  twitter: {
+    card: "summary_large_image",
+    site: siteConfig.author.x,
+    creator: siteConfig.author.x,
+    title: `Privacy Policy | ${siteConfig.name}`,
+    description,
+    images: [{ url: ogImage.url, alt: ogImage.alt, width: ogImage.width, height: ogImage.height, type: ogImage.type }],
+  },
 };
 
 const jsonLd = {
@@ -35,8 +49,8 @@ const jsonLd = {
   url: `${siteConfig.url}/privacy`,
   name: `Privacy Policy | ${siteConfig.name}`,
   description,
-  dateModified: "2026-12-21",
-  isPartOf: { "@id": `${siteConfig.url}/#website` },
+  dateModified: PRIVACY_UPDATED_ISO,
+  isPartOf: { "@id": `${siteConfig.url}/#site` },
   inLanguage: "en-NG",
 };
 

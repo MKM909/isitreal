@@ -13,7 +13,7 @@ const requestSchema = z.object({
   aliases: z.array(z.string().trim().min(3).max(200)).max(4).default([]),
   message: z.string().trim().min(1).max(8_000),
   submission: z.string().trim().min(1).max(8_000),
-  urls: z.array(z.string().url().max(2_048)).max(3).default([]),
+  urls: z.array(z.string().url().max(2_048)).max(8).default([]),
   response: z.object({ caseId: z.string().uuid(), claims: z.array(z.unknown()), links: z.array(z.unknown()) }).passthrough(),
 }).strict();
 

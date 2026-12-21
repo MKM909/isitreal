@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createInvestigationHarness } from "./investigation";
+import { collectBareDomains, createInvestigationHarness } from "./investigation";
 import type { ModelJsonRequest } from "./model";
+import type { WebSearchHit } from "./web-search";
 
 test("does not ask investigators or synthesis to invent findings when every source check fails", async () => {
   const purposes: string[] = [];
@@ -29,6 +30,204 @@ test("does not ask investigators or synthesis to invent findings when every sour
   assert.equal(result.claims[0]?.evidenceSourceIds.length, 0);
   assert.equal(result.links[0]?.risk, "not_checked");
   assert.equal(result.sources.length, 0);
+});
+
+test("keeps and researches all eight items in a multi-opportunity message", async () => {
+  const claims = Array.from({ length: 8 }, (_, index) => "Opportunity " + (index + 1) + " is accepting applications until January " + (index + 1) + ".");
+  const longMessage = claims.map((claim) => claim + " " + "Details about eligibility, funding, location, and the application process. ".repeat(10)).join("\n\n");
+  let searchCount = 0;
+  const harness = createInvestigationHarness({
+    threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [] }),
+    model: {
+      async generateText(request) {
+        assert.equal(request.purpose, "extract_claims");
+        assert.match(request.userPrompt, /Opportunity 8/, "claim extraction must see the end of a long forwarded list");
+        return claims.map((claim) => "- " + claim).join("\n");
+      },
+      async generateJson(request) {
+        throw new Error(`No source evidence should reach ${request.purpose}.`);
+      },
+    },
+    search: { async search() { searchCount += 1; return []; } },
+    fetcher: { async fetch() { throw new Error("No result pages should be fetched."); } },
+    id: () => "case-multi-opportunity-list",
+    now: () => new Date("2026-12-21T00:00:00.000Z"),
+  });
+
+  const result = await harness.run({ text: longMessage });
+
+  assert.deepEqual(result.claims.map((claim) => claim.claim), claims);
+  assert.equal(result.claims.length, 8);
+  assert.equal(searchCount, 24, "each opportunity gets a general evidence search and a primary-source search");
+  assert.ok(result.claims.every((claim) => claim.finding === "unverified"));
+  assert.equal(result.links.length, 0);
+});
+
+test("recognizes normal international bare domains in a forwarded opportunity list", () => {
+  assert.deepEqual(
+    collectBareDomains("Apply at bright-tide.co.uk/agriblueafrica, developpp.de/en/application and sigma.world/summits/africa/pitch/"),
+    [
+      "https://bright-tide.co.uk/agriblueafrica",
+      "https://developpp.de/en/application",
+      "https://sigma.world/summits/africa/pitch/",
+    ],
+  );
+});
+
+test("does not mistake common attachment filenames for bare website links", () => {
+  assert.deepEqual(
+    collectBareDomains("I saved report.pdf and the screenshot.jpg; the page is deploy.nosana.com/campaigns/perks"),
+    ["https://deploy.nosana.com/campaigns/perks"],
+  );
+});
+
+test("checks the registered root site when a submitted link is on a subdomain", async () => {
+  const fetched: string[] = [];
+  const queries: string[] = [];
+  const url = "https://deploy.nosana.com/campaigns/superteam-perks";
+  const harness = createInvestigationHarness({
+    threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: ["Root domain has been registered for years."] }),
+    model: {
+      async generateJson(request: ModelJsonRequest) {
+        if (request.purpose === "link_risk_investigator") {
+          const input = JSON.parse(request.userPrompt) as { evidence: Array<{ id: string }> };
+          return { risk: "not_checked", summary: "The campaign path could not be opened.", confidenceScore: 0.4,
+            evidenceSourceIds: input.evidence.map((source) => source.id), indicators: [], limitations: [] };
+        }
+        if (request.purpose === "synthesize_investigation") return {
+          summary: "The exact campaign page could not be confirmed.", assessments: [],
+          linkAssessments: [{ url, risk: "not_checked", summary: "The campaign path could not be opened.", confidenceScore: 0.4,
+            evidenceSourceIds: [], indicators: [], limitations: [] }], advice: [], limitations: [],
+        };
+        throw new Error(`Unexpected model purpose: ${request.purpose}`);
+      },
+    },
+    search: { async search(query) { queries.push(query); return []; } },
+    fetcher: { async fetch(input) {
+      fetched.push(input);
+      const pageUrl = new URL(input);
+      const isCampaign = pageUrl.pathname !== "/";
+      return { url: input, status: isCampaign ? 404 : 200, contentType: "text/html", title: isCampaign ? "Not found" : "Nosana",
+        text: isCampaign ? "Page not found" : "Nosana decentralized compute platform", redirects: [input], indicators: [], links: [] };
+    } },
+  });
+
+  await harness.run({ text: url });
+
+  assert.ok(fetched.includes("https://nosana.com/"), "the root site provides ownership and company context for a subdomain");
+  assert.ok(queries.some((query) => query.includes("deploy.nosana.com")));
+  assert.ok(queries.some((query) => query.includes("nosana.com")));
+});
+
+test("does not label a missing page suspicious without another warning sign", async () => {
+  const url = "https://example.com/expired-campaign";
+  const harness = createInvestigationHarness({
+    threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [], unavailableChecks: [] }),
+    model: {
+      async generateJson(request: ModelJsonRequest) {
+        if (request.purpose === "link_risk_investigator") return {
+          risk: "suspicious", summary: "The page did not load.", confidenceScore: 0.4,
+          evidenceSourceIds: [], indicators: ["The page could not be loaded."], limitations: [],
+        };
+        if (request.purpose === "synthesize_investigation") return {
+          summary: "I could not confirm this exact page.", assessments: [],
+          linkAssessments: [{ url, risk: "suspicious", summary: "It did not load.", confidenceScore: 0.4,
+            evidenceSourceIds: [], indicators: ["The page could not be loaded."], limitations: [] }], advice: [], limitations: [],
+        };
+        throw new Error(`Unexpected model purpose: ${request.purpose}`);
+      },
+    },
+    search: { async search() { return []; } },
+    fetcher: { async fetch(input) { return { url: input, status: 404, contentType: "text/html", title: "Not found", text: "", redirects: [input], indicators: [], links: [] }; } },
+  });
+
+  const result = await harness.run({ text: url });
+
+  assert.equal(result.links[0]?.risk, "not_checked");
+  assert.equal(result.links[0]?.destinationStatus, 404);
+  assert.match(result.links[0]?.summary ?? "", /404.*does not show.*unsafe/i);
+});
+
+test("does not give a clean-sounding result when the exact page returned 404", async () => {
+  const url = "https://example.com/expired-campaign";
+  const harness = createInvestigationHarness({
+    threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [], unavailableChecks: [] }),
+    model: {
+      async generateJson(request: ModelJsonRequest) {
+        if (request.purpose === "link_risk_investigator") return {
+          risk: "no_known_warning_signs", summary: "No warning signs were found.", confidenceScore: 0.9,
+          evidenceSourceIds: [], indicators: [], limitations: [],
+        };
+        if (request.purpose === "synthesize_investigation") return {
+          summary: "No warning signs were found.", assessments: [],
+          linkAssessments: [{ url, risk: "no_known_warning_signs", summary: "No warning signs were found.", confidenceScore: 0.9,
+            evidenceSourceIds: [], indicators: [], limitations: [] }], advice: [], limitations: [],
+        };
+        throw new Error(`Unexpected model purpose: ${request.purpose}`);
+      },
+    },
+    search: { async search() { return []; } },
+    fetcher: { async fetch(input) { return { url: input, status: 404, contentType: "text/html", title: "Not found", text: "", redirects: [input], indicators: [], links: [] }; } },
+  });
+
+  const result = await harness.run({ text: url });
+
+  assert.equal(result.links[0]?.risk, "not_checked");
+  assert.match(result.links[0]?.summary ?? "", /404.*could not check/i);
+});
+
+test("keeps a missing page unverified when the link assessor itself fails", async () => {
+  const url = "https://example.com/expired-campaign";
+  const harness = createInvestigationHarness({
+    threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [], unavailableChecks: [] }),
+    model: { async generateJson() { throw new Error("model unavailable"); } },
+    search: { async search() { return []; } },
+    fetcher: { async fetch(input) { return { url: input, status: 404, contentType: "text/html", title: "Not found", text: "", redirects: [input], indicators: [], links: [] }; } },
+  });
+
+  const result = await harness.run({ text: url });
+
+  assert.equal(result.links[0]?.risk, "not_checked");
+  assert.equal(result.links[0]?.destinationStatus, 404);
+  assert.match(result.links[0]?.summary ?? "", /HTTP 404.*does not show.*unsafe/i);
+});
+
+test("fetches a named programme owner's page even when it is not on a government domain", async () => {
+  const fetched: string[] = [];
+  const claim = "AUC V-Lab Spring 2027 Accelerator accepts startup applications by December 29.";
+  const hits: WebSearchHit[] = [
+    { title: "Startup news", url: "https://news.example.net/accelerator", description: "A general roundup.", provider: "brave" },
+    { title: "Funding opportunities", url: "https://funding.example.net/programs", description: "A general directory.", provider: "brave" },
+    { title: "AUC V-Lab Spring 2027 applications", url: "https://business.aucegypt.edu/research/centers/vlab", description: "Official AUC V-Lab accelerator information.", provider: "brave" },
+  ];
+  const harness = createInvestigationHarness({
+    threatIntel: async () => ({ blocklisted: false, warnings: [], cleanChecks: [] }),
+    model: {
+      async generateText() { return `- ${claim}`; },
+      async generateJson(request: ModelJsonRequest) {
+        if (request.purpose === "claim_investigator" || request.purpose === "official_source_investigator") {
+          const input = JSON.parse(request.userPrompt) as { sources: Array<{ id: string }> };
+          return { finding: "unverified", summary: "The date still needs confirmation.", confidenceScore: 0.4,
+            evidenceSourceIds: input.sources.map((source) => source.id), limitations: [] };
+        }
+        if (request.purpose === "synthesize_investigation") return {
+          summary: "I found programme pages but could not confirm the date.",
+          assessments: [{ claim, finding: "unverified", explanation: "I could not confirm the date.", confidenceScore: 0.4,
+            evidenceSourceIds: [], advice: [], limitations: [] }], linkAssessments: [], advice: [], limitations: [],
+        };
+        throw new Error(`Unexpected model purpose: ${request.purpose}`);
+      },
+    },
+    search: { async search() { return hits; } },
+    fetcher: { async fetch(input) {
+      fetched.push(input);
+      return { url: input, status: 200, contentType: "text/html", title: "AUC V-Lab", text: "AUC V-Lab accelerator information.", redirects: [input], indicators: [], links: [] };
+    } },
+  });
+
+  await harness.run({ text: claim });
+
+  assert.ok(fetched.some((input) => input.includes("aucegypt.edu")), "a matching named organiser page is fetched for direct review");
 });
 
 test("uses Nigerian fact-check, agency, and newsroom searches for a grant claim", async () => {

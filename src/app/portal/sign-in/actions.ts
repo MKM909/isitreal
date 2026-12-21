@@ -6,6 +6,7 @@ import { z } from "zod";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { checkPasswordStrength } from "@/lib/password-strength";
 import { getSafeNextPath } from "@/lib/trusted-contact-invitations";
+import { sitePath, siteConfig } from "@/lib/site-config";
 
 const credentialsSchema = z.object({
   email: z.string().trim().email().max(254),
@@ -60,15 +61,15 @@ export async function authenticate(_prev: AuthFormState, formData: FormData): Pr
       console.error("[portal] signIn failed:", error.status, error.code, error.message);
       return friendlyAuthError(error, "signin");
     }
-    redirect(next);
+    redirect(sitePath(next));
   }
 
   if (!checkPasswordStrength(parsed.data.password).acceptable) {
     return { error: "That password is too weak. Make it longer, and mix letters, numbers and symbols.", field: "password" };
   }
 
-  const appOrigin = process.env.NEXT_PUBLIC_SITE_URL?.trim();
-  const confirmationUrl = new URL("/auth/confirm", appOrigin || "http://localhost:3000");
+  const appUrl = process.env.NEXT_PUBLIC_SITE_URL?.trim() || siteConfig.url;
+  const confirmationUrl = new URL(sitePath("/auth/confirm"), new URL(appUrl).origin);
   confirmationUrl.searchParams.set("next", next);
   const { data, error } = await supabase.auth.signUp({
     ...parsed.data,
@@ -83,12 +84,12 @@ export async function authenticate(_prev: AuthFormState, formData: FormData): Pr
     return friendlyAuthError({ code: "user_already_exists", message: "" }, "signup");
   }
   // With email confirmation off, Supabase returns a session right away: go straight in.
-  if (data.session) redirect(next);
-  redirect(`/portal/sign-in?check_email=1&next=${encodeURIComponent(next)}`);
+  if (data.session) redirect(sitePath(next));
+  redirect(sitePath(`/portal/sign-in?check_email=1&next=${encodeURIComponent(next)}`));
 }
 
 export async function signOut(): Promise<void> {
   const supabase = await createSupabaseServerClient();
   await supabase.auth.signOut();
-  redirect("/portal/sign-in");
+  redirect(sitePath("/portal/sign-in"));
 }

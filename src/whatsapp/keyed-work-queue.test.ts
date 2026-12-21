@@ -85,6 +85,63 @@ test("handles a burst across many chats without overlapping work inside any chat
   assert.equal(queue.pending, 0);
 });
 
+test("limits simultaneous chats while preserving accepted work and per-chat order", async () => {
+  const queue = new KeyedWorkQueue(100, 3);
+  const releases: Array<ReturnType<typeof deferred<void>>> = [];
+  let active = 0;
+  let peak = 0;
+  let completed = 0;
+  const jobs = Array.from({ length: 30 }, (_, index) => queue.enqueue(`chat-${index}`, async () => {
+    active += 1;
+    peak = Math.max(peak, active);
+    const gate = deferred();
+    releases.push(gate);
+    await gate.promise;
+    active -= 1;
+    completed += 1;
+  }));
+
+  assert.ok(jobs.every((job) => job.accepted));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(peak, 3);
+  while (completed < jobs.length) {
+    for (const release of releases.splice(0)) release.resolve(undefined);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  await Promise.all(jobs.map((job) => job.done));
+  assert.equal(completed, 30);
+  assert.equal(peak, 3);
+  assert.equal(queue.pending, 0);
+});
+
+test("accepts and runs 50 simultaneous DM lanes without dropping a chat", async () => {
+  const queue = new KeyedWorkQueue(500, 50);
+  const release = deferred();
+  let active = 0;
+  let peak = 0;
+  const completed: string[] = [];
+  const jobs = Array.from({ length: 50 }, (_, index) => {
+    const jid = `new-number-${String(index).padStart(2, "0")}@s.whatsapp.net`;
+    return queue.enqueue(jid, async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await release.promise;
+      active -= 1;
+      completed.push(jid);
+    });
+  });
+
+  assert.ok(jobs.every((job) => job.accepted));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(peak, 50);
+  assert.equal(queue.pending, 50);
+  release.resolve();
+  await Promise.all(jobs.map((job) => job.done));
+  assert.equal(completed.length, 50);
+  assert.equal(new Set(completed).size, 50);
+  assert.equal(queue.pending, 0);
+});
+
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
   const promise = new Promise<T>((accept) => { resolve = accept; });

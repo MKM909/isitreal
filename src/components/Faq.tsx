@@ -90,44 +90,51 @@ function Panel({ id, open, children }: { id: string; open: boolean; children: Re
   );
 }
 
-export function Faq() {
+export type FaqAccordionItem = Readonly<{ q: string; a: string }>;
+
+export function FaqAccordion({ items }: { items: readonly FaqAccordionItem[] }) {
   const [open, setOpen] = useState<number | null>(null);
   const baseId = useId();
 
   return (
-    <section className="bg-[#f7f7f7] px-4 pb-24 pt-8 sm:px-6 sm:pb-32 lg:px-8">
-      <h2 className="text-center text-4xl leading-[1.15] tracking-tight text-[#393737] sm:text-5xl lg:text-6xl" style={serif}>
+    <ul className="mx-auto mt-10 max-w-[560px] space-y-2.5 sm:mt-14">
+      {items.map((item, index) => {
+        const isOpen = open === index;
+        const panelId = `${baseId}-panel-${index}`;
+        return (
+          <li key={item.q} className="rounded-2xl bg-white">
+            <button
+              type="button"
+              aria-expanded={isOpen}
+              aria-controls={panelId}
+              onClick={() => setOpen(isOpen ? null : index)}
+              className="flex w-full items-center justify-between gap-4 px-6 py-[22px] text-left text-[17px] text-[#393737] sm:text-lg"
+              style={serif}
+            >
+              {item.q}
+              <Chevron open={isOpen} />
+            </button>
+            <Panel id={panelId} open={isOpen}>
+              <p className="pb-6 pl-6 pr-16 text-[15px] leading-[1.55] text-[#6c6b6b]" style={sans}>
+                <Answer text={item.a} />
+              </p>
+            </Panel>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+export function Faq() {
+  return (
+    <section id="faq" aria-labelledby="faq-heading" className="bg-[#f7f7f7] px-4 pb-24 pt-8 sm:px-6 sm:pb-32 lg:px-8">
+      <h2 id="faq-heading" className="text-center text-4xl leading-[1.15] tracking-tight text-[#393737] sm:text-5xl lg:text-6xl" style={serif}>
         Got questions?
         <br />
         Here&apos;s the answers.
       </h2>
-
-      <ul className="mx-auto mt-10 max-w-[560px] space-y-2.5 sm:mt-14">
-        {FAQS.map((item, index) => {
-          const isOpen = open === index;
-          const panelId = `${baseId}-panel-${index}`;
-          return (
-            <li key={item.q} className="rounded-2xl bg-white">
-              <button
-                type="button"
-                aria-expanded={isOpen}
-                aria-controls={panelId}
-                onClick={() => setOpen(isOpen ? null : index)}
-                className="flex w-full items-center justify-between gap-4 px-6 py-[22px] text-left text-[17px] text-[#393737] sm:text-lg"
-                style={serif}
-              >
-                {item.q}
-                <Chevron open={isOpen} />
-              </button>
-              <Panel id={panelId} open={isOpen}>
-                <p className="pb-6 pl-6 pr-16 text-[15px] leading-[1.55] text-[#6c6b6b]" style={sans}>
-                  <Answer text={item.a} />
-                </p>
-              </Panel>
-            </li>
-          );
-        })}
-      </ul>
+      <FaqAccordion items={FAQS} />
     </section>
   );
 }

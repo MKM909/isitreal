@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import Image from "next/image";
 import { Check, Link2, ShieldAlert } from "lucide-react";
+import { sitePath } from "@/lib/site-config";
 
 const serif = { fontFamily: "var(--font-lora), Georgia, serif" };
 const sans = { fontFamily: "var(--font-inter), sans-serif" };
@@ -63,7 +64,7 @@ function SourcesTile() {
     <ul className="w-full space-y-2.5">
       {SOURCES.map((source) => (
         <li key={source.name} className="flex items-center gap-3 rounded-2xl bg-white px-3 py-2.5">
-          <Image src={source.logo} alt="" width={28} height={28} className="h-7 w-7 shrink-0 rounded-full object-cover ring-1 ring-black/5" />
+          <Image src={sitePath(source.logo)} alt="" width={28} height={28} className="h-7 w-7 shrink-0 rounded-full object-cover ring-1 ring-black/5" />
           <span className="flex-1 text-left text-[13px] font-semibold text-neutral-800">{source.name}</span>
           <Check size={18} strokeWidth={3} className="shrink-0 text-emerald-500" aria-hidden />
         </li>
@@ -96,9 +97,9 @@ const FEATURES: Feature[] = [
 
 export function AvaFeatures() {
   return (
-    <section className="bg-[#f7f7f7] px-4 pb-14 pt-6 sm:px-6 sm:pb-20 lg:px-8">
+    <section id="fact-checking-features" aria-labelledby="fact-checking-heading" className="bg-[#f7f7f7] px-4 pb-14 pt-6 sm:px-6 sm:pb-20 lg:px-8">
       <div className="mx-auto max-w-6xl text-center">
-        <h2 className="text-4xl leading-[1.1] tracking-tight text-black sm:text-5xl lg:text-6xl" style={serif}>
+        <h2 id="fact-checking-heading" className="text-4xl leading-[1.1] tracking-tight text-black sm:text-5xl lg:text-6xl" style={serif}>
           Ava, a <Squiggle halfCycles={30}>reliable partner</Squiggle>
           <br className="hidden sm:block" /> who checks the right places.
         </h2>
@@ -123,6 +124,9 @@ export function AvaFeatures() {
             </article>
           ))}
         </div>
+        <p className="mx-auto mt-5 max-w-3xl text-xs leading-5 text-neutral-500" style={sans}>
+          Source names and marks identify examples of places Ava may check. Their appearance here does not imply endorsement by those organisations.
+        </p>
       </div>
     </section>
   );

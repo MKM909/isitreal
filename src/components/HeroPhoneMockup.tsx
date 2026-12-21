@@ -1,11 +1,12 @@
 import Image from "next/image";
+import { sitePath } from "@/lib/site-config";
 
 const CLOUDINARY = "https://res.cloudinary.com/drstfd8gs/image/upload/f_auto,q_auto,w_480";
 
 /** Real screenshots of Ava on WhatsApp, stored compressed on Cloudinary. */
 const SCREENS = {
   message: { src: `${CLOUDINARY}/isitreal/hero/ava-chat-forward.webp`, alt: "Ava on WhatsApp checking a forwarded ₦50,000 OPay relief fund link" },
-  result: { src: `${CLOUDINARY}/isitreal/hero/ava-chat-is-it-true.webp`, alt: "Ava replying that the ₦50,000 NERSI offer is not confirmed and the link has warning signs" },
+  result: { src: `${CLOUDINARY}/isitreal/hero/ava-chat-scam.webp`, alt: "Ava checking a suspicious bank alert and warning about its shortened link" },
 } as const;
 
 type PhoneMockupProps = {
@@ -53,7 +54,7 @@ function CloudAsset({ className, side }: { className: string; side: "left" | "ri
     <div aria-hidden="true" className={`pointer-events-none absolute aspect-[1316/512] ${className}`}>
       <div className={`hero-cloud-enter-${side} h-full w-full`}>
         <Image
-          src="/hero-cloud.webp"
+          src={sitePath("/hero-cloud.webp")}
           alt=""
           width={1316}
           height={512}
@@ -74,7 +75,7 @@ export default function HeroPhoneMockup() {
       <div className="relative isolate mx-auto h-full w-full max-w-4xl origin-top scale-[1.2]">
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-0">
           <Image
-            src="/hero-portal-art.webp"
+            src={sitePath("/hero-portal-art.webp")}
             alt=""
             width={1890}
             height={1912}

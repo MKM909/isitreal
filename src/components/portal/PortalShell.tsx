@@ -30,6 +30,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Separator } from "@/components/ui/separator";
+import { sitePath } from "@/lib/site-config";
 import {
   Sidebar,
   SidebarContent,
@@ -126,7 +127,7 @@ function AppSidebar({ user, unreadAlerts, pathname }: { user: PortalUser; unread
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" render={<Link href="/portal" onClick={closeOnMobile} />} tooltip="Is It Real?">
               <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-white ring-1 ring-sidebar-border">
-                <Image src="/paidup_icon.svg" alt="" width={22} height={18} className="h-[18px] w-auto" />
+                <Image src={sitePath("/paidup_icon.svg")} alt="" width={22} height={18} className="h-[18px] w-auto" />
               </span>
               <span className="grid flex-1 text-left leading-tight">
                 <span className="truncate text-sm font-semibold">Is It Real?</span>

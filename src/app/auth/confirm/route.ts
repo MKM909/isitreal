@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getSafeNextPath } from "@/lib/trusted-contact-invitations";
+import { absoluteSiteUrl, sitePath } from "@/lib/site-config";
 
 export const runtime = "nodejs";
 
@@ -18,10 +19,10 @@ export async function GET(request: Request): Promise<Response> {
     token_hash: url.searchParams.get("token_hash"),
     type: url.searchParams.get("type"),
   });
-  if (!parsed.success) return NextResponse.redirect(new URL(`/portal/sign-in?error=The%20confirmation%20link%20is%20invalid.&next=${encodeURIComponent(next)}`, url));
+  if (!parsed.success) return NextResponse.redirect(absoluteSiteUrl(`/portal/sign-in?error=The%20confirmation%20link%20is%20invalid.&next=${encodeURIComponent(next)}`));
 
   const supabase = await createSupabaseServerClient();
   const { error } = await supabase.auth.verifyOtp(parsed.data);
-  if (error) return NextResponse.redirect(new URL(`/portal/sign-in?error=The%20confirmation%20link%20has%20expired.&next=${encodeURIComponent(next)}`, url));
-  return NextResponse.redirect(new URL(next, url.origin));
+  if (error) return NextResponse.redirect(absoluteSiteUrl(`/portal/sign-in?error=The%20confirmation%20link%20has%20expired.&next=${encodeURIComponent(next)}`));
+  return NextResponse.redirect(absoluteSiteUrl(next));
 }

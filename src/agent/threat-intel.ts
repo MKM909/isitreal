@@ -13,7 +13,15 @@ export interface ThreatIntelResult {
   warnings: string[];
   /** Checks that ran and found nothing, in plain words. */
   cleanChecks: string[];
+  /** Checks that could not return an answer; unavailable never means clean or malicious. */
+  unavailableChecks?: string[];
+  /** A first-party organisation whose registered domain matches this exact hostname. */
+  officialOrganization?: string;
 }
+
+const OFFICIAL_BRAND_DOMAINS = [
+  { organization: "Claude / Anthropic", domains: ["claude.com", "claude.ai", "anthropic.com"] },
+] as const;
 
 const IMPERSONATED_BRANDS: Array<{ pattern: RegExp; official: string[] }> = [
   { pattern: /\bcbn\b|centralbank/, official: ["cbn.gov.ng"] },
@@ -34,16 +42,26 @@ const IMPERSONATED_BRANDS: Array<{ pattern: RegExp; official: string[] }> = [
   { pattern: /mtn/, official: ["mtn.ng", "mtn.com"] },
   { pattern: /airtel/, official: ["airtel.com.ng", "airtel.com"] },
   { pattern: /whatsapp/, official: ["whatsapp.com"] },
+  { pattern: /\bclaude\b|anthropic/, official: ["claude.com", "claude.ai", "anthropic.com"] },
 ];
 
 export async function checkThreatIntel(url: string, options: { fetchImpl?: typeof fetch; now?: () => number; signal?: AbortSignal } = {}): Promise<ThreatIntelResult> {
-  const result: ThreatIntelResult = { blocklisted: false, warnings: [], cleanChecks: [] };
+  const result: ThreatIntelResult = { blocklisted: false, warnings: [], cleanChecks: [], unavailableChecks: [] };
   let host = "";
   try { host = new URL(url).hostname.toLowerCase(); } catch { return result; }
-  const registrable = getDomain(host) ?? host;
+  const registrable = getDomain(host, { allowPrivateDomains: true }) ?? host;
   const fetchImpl = options.fetchImpl ?? fetch;
 
-  const brand = IMPERSONATED_BRANDS.find((entry) => entry.pattern.test(registrable.replace(/\./g, " ").replace(/-/g, " ")) || entry.pattern.test(registrable));
+  result.officialOrganization = getOfficialOrganization(host);
+  if (result.officialOrganization) {
+    result.cleanChecks.push(`The address is on an official ${result.officialOrganization} website.`);
+  }
+
+  const brand = IMPERSONATED_BRANDS.find((entry) =>
+    entry.pattern.test(registrable.replace(/\./g, " ").replace(/-/g, " "))
+    || entry.pattern.test(registrable)
+    || entry.pattern.test(host.replace(/\./g, " ").replace(/-/g, " ")),
+  );
   if (brand && !brand.official.some((official) => registrable === official || registrable.endsWith(`.${official}`))) {
     result.warnings.push(`The web address uses a well-known name (${registrable}) but is not that organisation's official website.`);
   }
@@ -51,7 +69,10 @@ export async function checkThreatIntel(url: string, options: { fetchImpl?: typeo
 
   await Promise.all([
     checkSafeBrowsing(url, fetchImpl, options.signal).then((match) => {
-      if (match === null) return;
+      if (match === null) {
+        result.unavailableChecks!.push("A public threat-list check could not be completed.");
+        return;
+      }
       if (match) {
         result.blocklisted = true;
         result.warnings.push(`Google Safe Browsing lists this link as ${match}.`);
@@ -62,13 +83,21 @@ export async function checkThreatIntel(url: string, options: { fetchImpl?: typeo
     checkDomainAge(registrable, fetchImpl, options.now ?? Date.now, options.signal).then((age) => {
       if (age.kind === "unregistered") result.warnings.push(`The website address ${registrable} is not registered, so the link cannot be real.`);
       if (age.kind === "age") {
-        if (age.days < 30) result.warnings.push(`The website ${registrable} was created only ${age.days} day(s) ago. Scam sites are usually brand new.`);
+        if (age.days < 30) result.warnings.push(`The website ${registrable} was registered only ${age.days} day(s) ago. A new domain is a reason for extra care, but age alone does not prove fraud.`);
         else if (age.days < 180) result.warnings.push(`The website ${registrable} is only about ${Math.round(age.days / 30)} month(s) old.`);
         else result.cleanChecks.push(`The website has existed for about ${age.days >= 730 ? `${Math.floor(age.days / 365)} years` : `${Math.round(age.days / 30)} months`}.`);
+      } else {
+        result.unavailableChecks!.push("The domain's registration age could not be confirmed.");
       }
     }),
   ]);
   return result;
+}
+
+export function getOfficialOrganization(host: string): string | undefined {
+  const normalized = host.toLowerCase().replace(/\.$/, "");
+  const registrable = getDomain(normalized, { allowPrivateDomains: true }) ?? normalized;
+  return OFFICIAL_BRAND_DOMAINS.find(({ domains }) => domains.some((domain) => domain === registrable))?.organization;
 }
 
 /** Returns the threat type on a match, false when clean, null when the check could not run. */

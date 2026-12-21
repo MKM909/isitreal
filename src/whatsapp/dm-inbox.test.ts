@@ -42,7 +42,7 @@ test("completing one message does not clear another message from the same chat",
   const first = await inbox.save("2341@s.whatsapp.net", "m1", message("m1"), 100);
   await inbox.save("2341@s.whatsapp.net", "m2", message("m2"), 200);
 
-  await inbox.complete(first.key);
+  await inbox.complete(first!.key);
 
   assert.deepEqual((await inbox.listDue(1_000)).map((entry) => entry.id), ["m2"]);
 });
@@ -52,7 +52,7 @@ test("backs off failed work so the regular scan does not retry it every tick", a
   const inbox = new DurableDmInbox<ReturnType<typeof message>>(store, 30_000);
   const item = await inbox.save("2341@s.whatsapp.net", "m1", message("m1"), 100);
 
-  await inbox.noteAttempt(item.key, 10_000);
+  await inbox.noteAttempt(item!.key, 10_000);
 
   assert.equal((await inbox.listDue(39_999)).length, 0);
   assert.equal((await inbox.listDue(40_000)).length, 1);
@@ -62,7 +62,7 @@ test("lists a chat's pending messages even while their retry backoff is active",
   const store = new MemoryStore();
   const inbox = new DurableDmInbox<ReturnType<typeof message>>(store);
   const item = await inbox.save("2341@s.whatsapp.net", "m1", message("m1"), 100);
-  await inbox.noteAttempt(item.key, 10_000);
+  await inbox.noteAttempt(item!.key, 10_000);
 
   const pending = await inbox.listPending();
 
@@ -88,7 +88,7 @@ test("a duplicate delivery does not reset retry backoff or replace the original 
   const store = new MemoryStore();
   const inbox = new DurableDmInbox<ReturnType<typeof message>>(store);
   const original = await inbox.save("2341@s.whatsapp.net", "m1", message("m1"), 100);
-  await inbox.noteAttempt(original.key, 10_000);
+  await inbox.noteAttempt(original!.key, 10_000);
   await inbox.save("2341@s.whatsapp.net", "m1", message("duplicate"), 200);
 
   assert.equal((await inbox.listDue(39_999)).length, 0);
@@ -100,13 +100,54 @@ test("reschedules an in-flight failure without counting the same attempt twice",
   const inbox = new DurableDmInbox<ReturnType<typeof message>>(store);
   const item = await inbox.save("2341@s.whatsapp.net", "m1", message("m1"), 100);
 
-  await inbox.noteAttempt(item.key, 10_000);
-  await inbox.reschedule(item.key, 50_000);
+  await inbox.noteAttempt(item!.key, 10_000);
+  await inbox.reschedule(item!.key, 50_000);
 
   assert.equal((await inbox.listDue(79_999)).length, 0);
   const due = await inbox.listDue(80_000);
   assert.equal(due.length, 1);
   assert.equal(due[0]?.attempts, 1);
+});
+
+test("forgetting a chat deletes all current and legacy pending records for that chat", async () => {
+  const store = new MemoryStore();
+  const inbox = new DurableDmInbox<ReturnType<typeof message>>(store);
+  await inbox.save("2341@s.whatsapp.net", "m1", message("m1"), 100);
+  await inbox.save("2341@s.whatsapp.net", "m2", message("m2"), 200);
+  store.values.set("pending-2341@s.whatsapp.net", { id: "legacy", at: 50, stored: message("legacy") });
+  await inbox.listPending(); // migrate the legacy record too
+
+  await inbox.forgetChat("2341@s.whatsapp.net");
+
+  assert.deepEqual(await inbox.listPending(), []);
+  assert.equal((await store.keysWithPrefix("pending-dm-")).length, 0);
+  assert.equal(store.values.has("pending-2341@s.whatsapp.net"), false);
+});
+
+test("an in-flight inbox write cannot bring a forgotten message back", async () => {
+  const store = new MemoryStore();
+  const write = store.writeMany.bind(store);
+  let finishWrite: (() => void) | undefined;
+  let startedWrite: (() => void) | undefined;
+  const started = new Promise<void>((resolve) => { startedWrite = resolve; });
+  const blocked = new Promise<void>((resolve) => { finishWrite = resolve; });
+  store.writeMany = async (entries) => {
+    if (entries.some(([key, value]) => key.startsWith("pending-dm-") && value !== null)) {
+      startedWrite?.();
+      await blocked;
+    }
+    await write(entries);
+  };
+  const inbox = new DurableDmInbox<ReturnType<typeof message>>(store);
+  const saving = inbox.save("2341@s.whatsapp.net", "m1", message("m1"), 100);
+  await started;
+
+  const forgetting = inbox.forgetChat("2341@s.whatsapp.net", 200);
+  finishWrite?.();
+  await forgetting;
+
+  assert.equal(await saving, null);
+  assert.deepEqual(await inbox.listPending(), []);
 });
 
 test("admits one worker for the same persisted message while allowing different message IDs", () => {

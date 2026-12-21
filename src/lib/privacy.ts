@@ -4,6 +4,7 @@
  * new processor or data type is added, update this file.
  */
 export const PRIVACY_UPDATED = "21 December 2026";
+export const PRIVACY_UPDATED_ISO = "2026-12-21";
 
 export type PrivacySection = { id: string; title: string; paragraphs?: string[]; items?: string[] };
 
@@ -26,6 +27,7 @@ export const PRIVACY_SECTIONS: PrivacySection[] = [
       "WhatsApp details: your phone number or WhatsApp ID and display name, so Ava can reply to you and keep your checks together.",
       "Account details, if you use the portal: your email address and a securely hashed password, plus the preferences you set.",
       "Files you ask Ava to keep: photos and documents you send with “keep this”, with the names you give them.",
+      "PDFs and Word documents you ask Ava to read: their extracted text, plus page or embedded images sent for OCR when needed. Ava does not read them until you ask.",
       "Reminders you set and check-ins Ava plans, such as “remind me on the 25th to renew DSTV”, with the time they are due.",
       "Contacts you ask Ava to message for you: the names and numbers you share, and the message she sends after you confirm it.",
       "Trusted contacts and family alerts you choose to set up, including the names and email addresses or numbers you enter.",
@@ -48,6 +50,7 @@ export const PRIVACY_SECTIONS: PrivacySection[] = [
       "To remember context from earlier checks so Ava can answer follow-up questions without you repeating yourself.",
       "To keep the files you save, find them again when you ask, and send you reminders and check-ins.",
       "To post scam alerts and safety tips to Ava's WhatsApp Status. Alerts describe a general trick that several people reported. They never name you, quote your messages or include your number. Everyone who has chatted with Ava can see her Status, the same way your contacts see yours.",
+      "If we publish a specific scam-pattern guide, it will rely on public evidence. We will not reproduce a private message or publish a sender's name, phone number, or other identifying details.",
       "To send family alerts, invitations and messages to contacts that you ask for.",
       "To keep the service secure, prevent abuse and fix problems.",
     ],
@@ -61,7 +64,7 @@ export const PRIVACY_SECTIONS: PrivacySection[] = [
     paragraphs: ["Parts of what you send pass through these providers to make a check work:"],
     items: [
       "WhatsApp (Meta): carries messages between you and Ava.",
-      "Google Gemini, with DeepSeek as a backup: the AI models that read your message and write Ava's answer. We use Google's free Gemini API tier, under which Google may use what is sent to improve its products, and human reviewers may read it. This is one more reason never to send Ava passwords, PINs or OTPs.",
+      "Google Gemini, with DeepSeek as a backup: the AI models that read your messages and, when you ask Ava to read a PDF or Word document, the extracted document text and page images needed to read it. We use Google's free Gemini API tier, under which Google may use what is sent to improve its products, and human reviewers may read it. This is one more reason never to send Ava passwords, PINs or OTPs.",
       "Groq: turns voice notes into text.",
       "Brave Search: runs the web searches Ava uses to find sources. Search queries are built from your claim, not your identity.",
       "Google Safe Browsing: checks links against known phishing and malware lists.",

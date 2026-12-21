@@ -9,9 +9,9 @@ test("acknowledges an investigation before sending stage updates", () => {
 
 test("sends one update per stage, in order, without repeats", () => {
   const nextMessage = createProgressMessageSelector();
-  assert.match(nextMessage("fact_check_sources")!, /fact-checkers/);
+  assert.match(nextMessage("fact_check_sources")!, /fact-checks/);
   assert.match(nextMessage("official_sources")!, /official/);
-  assert.match(nextMessage("news_sources")!, /news/);
+  assert.match(nextMessage("news_sources")!, /independent reporting/);
   assert.equal(nextMessage("news_sources"), null);
   assert.match(nextMessage("synthesis")!, /Almost done/);
   assert.equal(nextMessage("synthesis"), null);

@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Trash2, Users } from "lucide-react";
 
 import { getPortalContext } from "../data";
@@ -40,7 +41,7 @@ export default async function ContactsPage() {
 
       {alertsOff && contacts.some((contact) => contact.status === "accepted") && (
         <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-          Alerts are switched off in your <a href="/portal/settings" className="font-medium underline">settings</a>, so your contacts won’t hear anything yet.
+          Alerts are switched off in your <Link href="/portal/settings" className="font-medium underline">settings</Link>, so your contacts won’t hear anything yet.
         </p>
       )}
 

@@ -15,6 +15,35 @@ test("prompt includes remembered facts, past checks and recent turns", () => {
   assert.match(prompt, /New user message:\nwhy\?/);
 });
 
+test("ordinary replies ask for everyday English and short, easy-to-read WhatsApp bubbles", async () => {
+  let systemPrompt = "";
+  const model = {
+    generateJson: async () => ({}),
+    generateText: async (request: { systemPrompt: string }) => {
+      systemPrompt = request.systemPrompt;
+      return "ACTION: reply\nCLAIM: none\nREMEMBER: none\nREPLY: Let me explain.";
+    },
+  };
+  await decideConversationTurn(model, { facts: [], cases: [], turns: [] }, "Can you explain this?");
+
+  assert.match(systemPrompt, /everyday English/i);
+  assert.match(systemPrompt, /one idea at a time/i);
+  assert.match(systemPrompt, /45 words/i);
+  assert.match(systemPrompt, /split.*---/i);
+});
+
+test("accepts the full 8,000-character forwarded claim allowance", async () => {
+  const claim = `Opportunity list: ${"x".repeat(5_900)}`;
+  const model = {
+    generateJson: async () => ({}),
+    generateText: async () => `ACTION: investigate\nCLAIM: ${claim}\nREMEMBER: none\nREPLY:`,
+  };
+
+  const decision = await decideConversationTurn(model, { facts: [], cases: [], turns: [] }, "Please check these opportunities");
+
+  assert.equal(decision.claimToCheck, claim);
+});
+
 test("prompt gives Ava visual sticker descriptions and use cases, not just broad moods", () => {
   const prompt = buildConversationPrompt({
     facts: [], cases: [], turns: [],
@@ -61,11 +90,128 @@ test("dashboard voice settings reach both ordinary and investigation reply promp
   assert.match(resultPrompt, /They did not opt in to sharing scam patterns/);
 });
 
+test("passes every item in a long investigation list to Ava's natural reply writer", async () => {
+  const claims = Array.from({ length: 8 }, (_, index) => ({
+    claim: `Opportunity ${index + 1}`,
+    finding: index === 3 ? "outdated" : "supported",
+    explanation: `Opportunity ${index + 1} evidence summary.`,
+  }));
+  const links = Array.from({ length: 8 }, (_, index) => ({
+    url: `https://program-${index + 1}.example/apply`,
+    risk: "no_known_warning_signs",
+    summary: `Destination ${index + 1} was checked.`,
+  }));
+  let prompt = "";
+  const model = {
+    generateJson: async () => ({}),
+    generateText: async (request: { userPrompt: string }) => {
+      prompt = request.userPrompt;
+      return "I checked each one and found a mix.";
+    },
+  };
+
+  await writeResultReply(model, { facts: [], cases: [], turns: [] }, "Check this opportunity list", {
+    summary: "I checked the list.", claims, links, advice: [], sources: [],
+  });
+
+  assert.match(prompt, /Opportunity 8 evidence summary/);
+  assert.match(prompt, /program-8\.example/);
+  assert.match(prompt, /outdated/);
+});
+
+test("keeps investigation replies in plain, readable WhatsApp bubbles and explains official pages separately", async () => {
+  let systemPrompt = "";
+  let userPrompt = "";
+  const longAnswer = Array.from({ length: 40 }, () => "The page says you can apply if you meet the listed requirements.").join(" ");
+  const model = {
+    generateJson: async () => ({}),
+    generateText: async (request: { systemPrompt: string; userPrompt: string }) => {
+      systemPrompt = request.systemPrompt;
+      userPrompt = request.userPrompt;
+      return longAnswer;
+    },
+  };
+
+  const replies = await writeResultReply(model, { facts: [], cases: [], turns: [] }, "Is this Claude?", {
+    summary: "This page is hosted by Claude.", claims: [],
+    links: [{ url: "https://claude.com/contact-sales/claude-for-oss", risk: "no_known_warning_signs",
+      summary: "The official page is available.", officialOrganization: "Claude / Anthropic", destinationStatus: 200,
+      limitations: ["The offer's eligibility still needs to be checked."] }],
+    advice: [], sources: [],
+  });
+
+  assert.match(systemPrompt, /simple everyday English/i);
+  assert.match(systemPrompt, /1–3 short sentences/i);
+  assert.match(userPrompt, /Claude \/ Anthropic/);
+  assert.ok(replies.length > 1);
+  assert.ok(replies.every((reply) => reply.length <= 360));
+  assert.ok(replies.every((reply) => reply.split(/\s+/).length <= 45));
+  assert.ok(replies.every((reply) => (reply.match(/[.!?](?:\s|$)/g) ?? []).length <= 3));
+});
+
 test("decision falls back to the raw message when the model gives no claim", async () => {
   const model = { generateJson: async () => ({}), generateText: async () => "ACTION: investigate\nCLAIM: none\nREMEMBER: none\nREPLY:" };
   const decision = await decideConversationTurn(model, { facts: [], cases: [], turns: [] }, "Is the CBN grant real?");
   assert.equal(decision.claimToCheck, "Is the CBN grant real?");
   await assert.rejects(decideConversationTurn({ generateJson: async () => ({}), generateText: async () => "ACTION: reply\nCLAIM: none\nREMEMBER: none\nREPLY:" }, { facts: [], cases: [], turns: [] }, "hi"));
+});
+
+test("a brief thanks never starts a new investigation", async () => {
+  const model = {
+    generateJson: async () => ({}),
+    generateText: async () => { throw new Error("ordinary thanks must not reach the model"); },
+  };
+  const decision = await decideConversationTurn(model, {
+    facts: [], cases: [],
+    turns: [{ role: "assistant", text: "I checked it. Don’t enter any details there.", at: "now" }],
+  }, "Thx");
+
+  assert.equal(decision.action, "reply");
+  assert.match(decision.reply, /anytime|no problem/i);
+});
+
+test("answers a reply to Ava's link safety question without treating it as a new claim", async () => {
+  const model = {
+    generateJson: async () => ({}),
+    generateText: async () => { throw new Error("a safety follow-up must not reach the model"); },
+  };
+  const decision = await decideConversationTurn(model, {
+    facts: [], cases: [],
+    turns: [{ role: "assistant", text: "Have you opened the link or typed anything into it?", at: "now" }],
+  }, "No I didn’t");
+
+  assert.equal(decision.action, "reply");
+  assert.match(decision.reply, /delete|leave it alone/i);
+  assert.equal(decision.claimToCheck, "");
+});
+
+test("understands an untagged group reply after someone called Ava by name", async () => {
+  const model = {
+    generateJson: async () => ({}),
+    generateText: async () => { throw new Error("a group safety follow-up must not reach the model"); },
+  };
+  const decision = await decideConversationTurn(model, {
+    facts: [], cases: [],
+    turns: [{ role: "assistant", text: "Have you opened that link or typed anything into it?", at: "now" }],
+  }, "Ada: [The last messages in the group before this one:\nMike: Ava\n]\n\nNo I didn't", undefined, { group: true });
+
+  assert.equal(decision.action, "reply");
+  assert.match(decision.reply, /leave it alone|delete the message/i);
+});
+
+test("recovers a link safety follow-up when the last risky case saved before its reply turn", async () => {
+  const model = {
+    generateJson: async () => ({}),
+    generateText: async () => { throw new Error("a saved risky case is enough to recognize this short follow-up"); },
+  };
+  const decision = await decideConversationTurn(model, {
+    facts: [], turns: [],
+    cases: [{ at: new Date().toISOString(), submission: "https://example.invalid", summary: "Suspicious", claims: [],
+      links: [{ url: "https://example.invalid", risk: "suspicious", summary: "The page looked unusual." }], advice: [] }],
+  }, "No I didn't");
+
+  assert.equal(decision.action, "reply");
+  assert.match(decision.reply, /delete|leave it alone/i);
 });
 
 test("decision retries a blank model response", async () => {

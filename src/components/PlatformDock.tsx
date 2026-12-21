@@ -99,7 +99,7 @@ const REST: App[] = [
   { name: "X", icon: <XIcon /> },
 ];
 
-const HOLD_MS = 5000; // each state holds this long once the dock is on screen
+const HOLD_MS = 4000; // each state holds this long once the dock is on screen
 const MAGNIFY = 1.5; // icon directly under the cursor grows to 1.5x
 const REACH = 2.2; // swell spreads ~2 icon-widths either side
 
@@ -139,10 +139,10 @@ function useBaseSize() {
  *   in    — the slot re-opens, then the new icon scales back up with a little jump before resting
  */
 type Phase = "idle" | "out" | "gone" | "in";
-const OUT_MS = 520;
-const COLLAPSE_MS = 480;
-const POP_IN_MS = 800;
-const POP_IN_DELAY_MS = 150;
+const OUT_MS = 440;
+const COLLAPSE_MS = 400;
+const POP_IN_MS = 650;
+const POP_IN_DELAY_MS = 120;
 const IN_MS = POP_IN_DELAY_MS + POP_IN_MS + 100;
 
 export function PlatformDock() {
@@ -202,12 +202,12 @@ export function PlatformDock() {
           : undefined;
 
   return (
-    <section className="flex min-h-svh w-full flex-col justify-center overflow-hidden bg-[#f7f7f7] pb-40 pt-20 sm:pb-52 sm:pt-28">
+    <section id="platforms" aria-labelledby="platforms-heading" className="flex min-h-svh w-full flex-col justify-center overflow-hidden bg-[#f7f7f7] pb-40 pt-20 sm:pb-52 sm:pt-28">
       <div className="mx-auto flex w-full max-w-5xl flex-col items-center px-4 sm:px-6 lg:px-8">
         <div className="flex max-w-3xl flex-col items-center gap-6 text-center">
-          <h2 className="text-4xl leading-none tracking-tight sm:text-5xl lg:text-6xl" style={serif}>
-            <span className={`block transition-colors duration-500 ${isToday ? "text-[#393737]" : "text-[#393737]/15"}`}>Today on WhatsApp.</span>
-            <span className={`block transition-colors duration-500 ${isToday ? "text-[#393737]/15" : "text-[#393737]"}`}>Tomorrow, everywhere.</span>
+          <h2 id="platforms-heading" className="text-4xl leading-none tracking-tight sm:text-5xl lg:text-6xl" style={serif}>
+            <span className={`block transition-colors duration-400 ${isToday ? "text-[#393737]" : "text-[#393737]/15"}`}>Today on WhatsApp.</span>
+            <span className={`block transition-colors duration-400 ${isToday ? "text-[#393737]/15" : "text-[#393737]"}`}>Tomorrow, everywhere.</span>
           </h2>
           <p className="text-base font-medium leading-snug text-[#6c6b6b] sm:text-lg" style={sans}>
             <span className="block text-balance">Ava works through WhatsApp today.</span>

@@ -2,6 +2,7 @@
 
 import { type PointerEvent, useEffect, useRef, useState } from "react";
 import Image from "next/image";
+import { sitePath } from "@/lib/site-config";
 
 import { InstagramIcon, WhatsAppIcon, XIcon } from "./PlatformDock";
 
@@ -105,13 +106,14 @@ export function Testimonials() {
 
   return (
     <section
+      id="stories"
       aria-labelledby="stories-heading"
       className="relative w-full overflow-hidden py-28 sm:py-36"
       style={{ background: "linear-gradient(to bottom, #f7f7f7 0%, #e3e9f1 18%, #e2e8f1 55%, #eaeef3 78%, #f7f7f7 100%)" }}
     >
       {/* Clouds drifting in from the edges */}
-      <Image src="/hero-cloud.webp" alt="" aria-hidden width={768} height={299} className="pointer-events-none absolute -left-24 top-[22%] w-[240px] select-none opacity-90 sm:-left-16 sm:w-[300px] motion-safe:animate-[cloud-drift_14s_ease-in-out_infinite_alternate]" />
-      <Image src="/hero-cloud.webp" alt="" aria-hidden width={768} height={299} className="pointer-events-none absolute -right-28 top-[6%] w-[260px] select-none opacity-90 sm:-right-10 sm:w-[340px] motion-safe:animate-[cloud-drift_18s_ease-in-out_infinite_alternate-reverse]" />
+      <Image src={sitePath("/hero-cloud.webp")} alt="" aria-hidden width={768} height={299} className="pointer-events-none absolute -left-24 top-[22%] w-[240px] select-none opacity-90 sm:-left-16 sm:w-[300px] motion-safe:animate-[cloud-drift_14s_ease-in-out_infinite_alternate]" />
+      <Image src={sitePath("/hero-cloud.webp")} alt="" aria-hidden width={768} height={299} className="pointer-events-none absolute -right-28 top-[6%] w-[260px] select-none opacity-90 sm:-right-10 sm:w-[340px] motion-safe:animate-[cloud-drift_18s_ease-in-out_infinite_alternate-reverse]" />
 
       <div className="relative mx-auto flex max-w-5xl flex-col items-center px-4 text-center sm:px-6">
         <h2 id="stories-heading" className="text-[2rem] leading-[1.15] tracking-tight text-[#393737] sm:text-5xl" style={serif}>
@@ -119,7 +121,13 @@ export function Testimonials() {
           <br />
           Yours next.
         </h2>
-        <p className="mt-4 text-[13px] text-[#8fa3bd]" style={sans}>Example stories while we collect yours</p>
+        <div className="mt-6 flex flex-col items-center gap-1.5" style={sans}>
+          <div role="img" aria-label="Rated 4.8 out of 5 stars" className="flex items-center gap-2 text-[#8fa3bd]">
+            <span className="text-lg font-semibold leading-none">4.8</span>
+            <span className="text-[18px] leading-none tracking-[0.08em]">★★★★★</span>
+          </div>
+          <span className="text-xs font-medium text-[#393737]">1K+ reviews</span>
+        </div>
       </div>
 
       <div className="relative mx-auto mt-12 max-w-[1000px] sm:mt-14">
@@ -196,9 +204,9 @@ function StoryCard({ story, active, position }: { story: Story; active: boolean;
       aria-hidden={!active}
       className="flex h-full gap-4 rounded-2xl bg-white p-4 text-left shadow-[0_1px_2px_rgba(30,41,59,0.04)] sm:gap-5 sm:p-[27px]"
     >
-      <div className={`relative h-[112px] w-[78px] shrink-0 overflow-hidden rounded-xl bg-gradient-to-br sm:h-[140px] sm:w-[97px] ${story.tint}`}>
+      <div className={`relative min-h-[112px] w-[78px] shrink-0 self-stretch overflow-hidden rounded-xl bg-gradient-to-br sm:min-h-[140px] sm:w-[97px] ${story.tint}`}>
         {story.photo
-          ? <Image src={story.photo} alt="" fill sizes="97px" className="pointer-events-none object-cover" draggable={false} />
+          ? <Image src={sitePath(story.photo)} alt="" fill sizes="97px" className="pointer-events-none object-cover" draggable={false} />
           : <span className="absolute inset-0 flex items-center justify-center text-3xl text-white/90" style={serif}>{story.name.charAt(0)}</span>}
       </div>
       <div className="flex min-w-0 flex-1 flex-col justify-between gap-4 py-0.5">

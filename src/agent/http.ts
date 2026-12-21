@@ -18,7 +18,7 @@ export interface InvestigationHandlerOptions {
 
 const requestSchema = z.object({
   text: z.string().trim().min(1).max(8_000),
-  urls: z.array(z.string().url().max(2_000).refine(isHttpUrl, "Only HTTP and HTTPS links can be checked.")).max(3).optional(),
+  urls: z.array(z.string().url().max(2_000).refine(isHttpUrl, "Only HTTP and HTTPS links can be checked.")).max(8).optional(),
   language: z.string().trim().min(2).max(80).optional(),
   region: z.string().trim().min(2).max(80).optional(),
 }).strict();

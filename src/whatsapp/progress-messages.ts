@@ -3,9 +3,9 @@ export const INITIAL_INVESTIGATION_ACKNOWLEDGEMENT =
 
 // One message per investigation stage, sent as each stage starts, so the person can follow the work.
 const PROGRESS_MESSAGES: Record<string, string> = {
-  fact_check_sources: "Looking at what fact-checkers have said about it…",
-  official_sources: "Checking official government and company pages…",
-  news_sources: "Checking trusted Nigerian news…",
+  fact_check_sources: "Looking for existing fact-checks…",
+  official_sources: "Checking official sources and programme pages…",
+  news_sources: "Checking independent reporting…",
   link_check: "Checking the link for danger signs…",
   synthesis: "Almost done, putting it together…",
 };

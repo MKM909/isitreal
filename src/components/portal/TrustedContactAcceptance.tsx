@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { sitePath } from "@/lib/site-config";
 
 export function TrustedContactAcceptance(props: {
   token: string;
@@ -20,7 +21,7 @@ export function TrustedContactAcceptance(props: {
     setBusy(true);
     setError("");
     try {
-      const response = await fetch("/api/trusted-contact-invitations/accept", {
+      const response = await fetch(sitePath("/api/trusted-contact-invitations/accept"), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({

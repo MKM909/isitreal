@@ -7,7 +7,7 @@ import { loadEnvConfig } from "@next/env";
 import pino from "pino";
 
 import type { InvestigationResponse } from "@/agent/contracts";
-import { avaLikeFirstName, createGroupLoopGuard, mistypesAvaName, nameMatchScore, collectHttpUrls, findAudioMessage, findContacts, findMediaMessage, findStickerMessage, formatInvestigationReply, hasUserContent, looksLikeFollowUp, mentionsAvaByName, parseWhatsAppMessageContent, quoteSourceMessage } from "./message-utils";
+import { avaLikeFirstName, createGroupLoopGuard, isGroupFollowUp, mistypesAvaName, nameMatchScore, collectHttpUrls, findAudioMessage, findContacts, findMediaMessage, findStickerMessage, formatInvestigationReply, hasUserContent, limitWhatsAppText, mentionsAvaByName, parseWhatsAppMessageContent, quoteSourceMessage, splitBubbles } from "./message-utils";
 import { waitForConnectionClose } from "./connection-lifecycle";
 import { createProgressMessageSelector, INITIAL_INVESTIGATION_ACKNOWLEDGEMENT } from "./progress-messages";
 import { createWhatsAppQrPage, createWhatsAppQrStatusPage } from "./qr-html";
@@ -28,9 +28,12 @@ import { selectWhatsAppWebVersion } from "./wa-version";
 import { KeyedWorkQueue } from "./keyed-work-queue";
 import { ActiveDmInboxWork, DurableDmInbox } from "./dm-inbox";
 import { DmActivityLedger, UNATTENDED_DM_SCAN_INTERVAL_MS, dmActivityMessageKey, planUnattendedDmRecovery } from "./dm-activity";
+import { ChatTaskRegistry } from "./chat-task-registry";
 import { fileSaveDisposition, FileSaveTracker, isClearSavedFileRequest, isExplicitFileResend, isExplicitFileSaveRequest, needsFileClarification, RecentFileDeliveryTracker, shouldPauseAfterBackgroundWork, staleSaveReply } from "./file-delivery";
+import { MAX_DOCUMENT_BYTES } from "@/agent/document-limits";
+import { ActiveDocumentReads, PendingDocumentChoices, detectDocumentIntent, documentChoiceKey, isDocumentChoiceAcknowledgement, isDocumentChoiceDecline, isDocumentSender, type DocumentIntent } from "./document-intent";
+import { sitePath } from "@/lib/site-config";
 
-const MAX_QUEUED_MESSAGES = 20;
 const MIN_OUTBOUND_INTERVAL_MS = 2_500;
 
 const WELCOME_CAPABILITIES = [
@@ -64,11 +67,35 @@ function ageMs(message: WAMessage): number {
   const seconds = Number(message.messageTimestamp ?? 0);
   return seconds > 0 ? Math.max(0, Date.now() - seconds * 1_000) : 0;
 }
+
+function isPotentialDocument(media: ReturnType<typeof findMediaMessage>): media is NonNullable<ReturnType<typeof findMediaMessage>> & { kind: "document" } {
+  if (!media || media.kind !== "document") return false;
+  const name = media.fileName?.toLowerCase() ?? "";
+  const mime = media.mimeType.toLowerCase();
+  return name.endsWith(".pdf") || name.endsWith(".docx")
+    || mime === "application/pdf"
+    || mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+}
 const DEFAULT_SCAN_INTERVAL_MS = 15_000;
 const MAX_PENDING_SCAN_ITEMS = 200;
 const LINK_VERDICT_TTL_MS = 6 * 60 * 60 * 1_000;
 
 type LinkVerdict = InvestigationResponse["links"][number];
+
+interface GroupDirectContext {
+  sender?: string;
+  senderAliases?: string[];
+  name: string;
+  text: string;
+  fileRequestText?: string;
+  image?: WAMessage;
+  document?: WAMessage;
+  documentSender?: string;
+  audio?: WAMessage;
+  tagged?: Array<{ name: string; jid: string }>;
+  addressed?: boolean;
+  sticker?: boolean;
+}
 
 interface ServerSentEvent {
   name: string;
@@ -96,6 +123,8 @@ export interface WhatsAppBotOptions {
 
 export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promise<void> {
   loadEnvConfig(process.cwd());
+  const MAX_QUEUED_MESSAGES = boundedInteger(process.env.WHATSAPP_MAX_QUEUED_MESSAGES, 500, 100, 1_000);
+  const MAX_CONCURRENT_CHATS = boundedInteger(process.env.WHATSAPP_MAX_CONCURRENT_CHATS, 50, 1, 50);
   const apiUrl = getApiUrl();
   const apiToken = process.env.INVESTIGATION_API_TOKEN?.trim();
   const authDirectory = resolve(process.env.BAILEYS_AUTH_DIR?.trim() || ".baileys_auth");
@@ -112,7 +141,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   // One queue per chat: messages from the same person stay in order, different people run in parallel.
   const chatTails = new Map<string, Promise<void>>();
   // Admission happens before sticker review, image preparation or any other async preprocessing.
-  const directWorkQueue = new KeyedWorkQueue(MAX_QUEUED_MESSAGES);
+  const directWorkQueue = new KeyedWorkQueue(MAX_QUEUED_MESSAGES, MAX_CONCURRENT_CHATS);
   // Checks run in their own lane per chat, so the conversation lane stays free for follow-ups.
   const checkTails = new Map<string, Promise<void>>();
   const activeChecks = new Map<string, Array<{ claim: string; startedAt: number }>>();
@@ -326,13 +355,18 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     });
   };
   // The latest photo or file each person sent privately, so "save that" a moment later works.
-  type RecentMedia = NonNullable<ReturnType<typeof findMediaMessage>> & { message: WAMessage; at: number; seen?: { base64: string; mimeType: "image/jpeg" | "image/png" | "image/webp" } };
+  type RecentMedia = NonNullable<ReturnType<typeof findMediaMessage>> & { message: WAMessage; at: number; sourceSender?: string; seen?: { base64: string; mimeType: "image/jpeg" | "image/png" | "image/webp" } };
+  type PendingDocument = { media: RecentMedia; source: WAMessage; sender?: string };
   const recentMedia = new Map<string, RecentMedia>();
+  const pendingDocumentChoices = new PendingDocumentChoices<PendingDocument>();
+  const activeDocumentReads = new ActiveDocumentReads();
   const recentlySavedMedia = new Map<string, { label: string; at: number }>();
   const RECENT_MEDIA_MS = 30 * 60_000;
   const MAX_SAVE_BYTES = 15 * 1024 * 1024;
   const fileDeliveries = new RecentFileDeliveryTracker<WAMessage>();
   const fileSaveTasks = new FileSaveTracker();
+  const pendingChatTasks = new ChatTaskRegistry();
+  const scheduledWelcomes = new Map<string, Set<AbortController>>();
   const activeFileWork = new Map<string, number>();
   const recentStickerIds = new Map<string, string[]>();
 
@@ -350,12 +384,15 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     return subject;
   };
   /** Copies a person's own exchange with the bot in a group into their private memory, for DM follow-ups. */
-  const noteForPerson = (socket: WASocket, groupJid: string, message: WAMessage, note: string): void => {
+  const noteForPerson = (socket: WASocket, groupJid: string, message: WAMessage, note: string): Promise<void> => {
     const ids = personIds(message.key as Parameters<typeof personIds>[0], message.participant);
-    if (ids.length === 0) return;
-    void groupName(socket, groupJid)
+    if (ids.length === 0) return Promise.resolve();
+    const task = groupName(socket, groupJid)
       .then((group) => callServiceApi(apiUrl, apiToken, "/api/whatsapp/person-note", { personId: ids[0], aliases: ids.slice(1), group, note }))
-      .catch(() => console.warn("A group note could not be saved for DM follow-ups."));
+      .then(() => undefined)
+      .catch(() => { console.warn("A group note could not be saved for DM follow-ups."); });
+    pendingChatTasks.track(ids, task);
+    return task;
   };
 
   const processGroupMessage = async (socket: WASocket, jid: string, message: WAMessage): Promise<void> => {
@@ -406,7 +443,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       return;
     }
     await sendText(socket, jid, warning, message, sender ? [sender] : undefined);
-    noteForPerson(socket, jid, message, `They shared ${verdicts.filter((link) => link.risk === "malicious" || link.risk === "suspicious").map((link) => link.url).join(", ")} and you warned the group it looks risky: ${verdicts.map((link) => link.summary).join(" ").slice(0, 600)}`);
+    await noteForPerson(socket, jid, message, `They shared ${verdicts.filter((link) => link.risk === "malicious" || link.risk === "suspicious").map((link) => link.url).join(", ")} and you warned the group it looks risky: ${verdicts.map((link) => link.summary).join(" ").slice(0, 600)}`);
     console.info("Posted a group link warning.");
   };
 
@@ -427,20 +464,23 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   const admitDirectMessage = (socket: WASocket, jid: string, message: WAMessage, enqueueNow: boolean): void => {
     const id = message.key.id;
     const admission = (admissionTails.get(jid) ?? Promise.resolve()).then(async () => {
+      const receivedAt = Date.now() - ageMs(message);
+      if (dmInbox?.isForgottenMessage(jid, receivedAt) || dmActivity?.isForgottenMessage(jid, receivedAt)) return;
       let inboxKey: string | undefined;
       if (dmInbox && id && !id.startsWith("catchup-")) {
         try {
           const stored = { ...message, messageTimestamp: Number(message.messageTimestamp) || Math.floor(Date.now() / 1_000) } as WAMessage;
-          await dmActivity?.recordInbound(jid, id, stored, Date.now()).catch(() => {
+          await dmActivity?.recordInbound(jid, id, stored, receivedAt).catch(() => {
             console.warn("A private WhatsApp message could not be added to the recovery ledger.");
           });
-          const saved = await dmInbox.save(jid, id, stored, Date.now() - ageMs(message));
+          const saved = await dmInbox.save(jid, id, stored, receivedAt);
+          if (!saved) return;
           inboxKey = saved.key;
         } catch (error) {
           console.warn(`WhatsApp DM could not be durably stored; processing it in memory: ${error instanceof Error ? error.message.slice(0, 140) : "unknown error"}`);
         }
       } else if (dmActivity && id && !id.startsWith("catchup-")) {
-        await dmActivity.recordInbound(jid, id, message, Date.now()).catch(() => {
+        await dmActivity.recordInbound(jid, id, message, receivedAt).catch(() => {
           console.warn("A private WhatsApp message could not be added to the recovery ledger.");
         });
       }
@@ -511,7 +551,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       }
       // Their latest photo or file here, so "Ava keep that" can save it (for them, privately).
       if (media && !media.voiceNote) {
-        recentMedia.set(`${jid}|${senderUser}`, { ...media, message, at: Date.now() });
+        recentMedia.set(`${jid}|${senderUser}`, { ...media, message, at: Date.now(), sourceSender: sender });
         if (recentMedia.size > 500) recentMedia.delete(recentMedia.keys().next().value as string);
       }
     }
@@ -522,9 +562,13 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     const tagsSomeoneElse = context.mentionedJids.some((mentioned) => !botIds.filter(Boolean).some((id) => mentioned.split("@")[0]!.split(":")[0] === id.split("@")[0]!.split(":")[0]));
     // Mid-conversation with her: their next messages go to her (with the thread) without her name,
     // and she decides if each one is for her. Outside the window nothing reaches the model.
-    const followingUp = Boolean(followKey && (groupFollowUps.get(followKey) ?? 0) > Date.now()
-      && (ownText?.trim() || parseWhatsAppMessageContent(message.message).isImage || findStickerMessage(message.message))
-      && (!context.quotedMessage || isBotAddressedQuote(context, botIds) || looksLikeFollowUp(ownText)));
+    const followingUp = Boolean(followKey && isGroupFollowUp({
+      windowOpen: (groupFollowUps.get(followKey) ?? 0) > Date.now(),
+      hasContent: Boolean(ownText?.trim() || parseWhatsAppMessageContent(message.message).isImage || findStickerMessage(message.message)),
+      quotedMessage: Boolean(context.quotedMessage),
+      repliedToBot: Boolean(context.quotedMessage && isBotAddressedQuote(context, botIds)),
+      text: ownText,
+    }));
     // A mistyped name ("Eav", "avs") gets a quick check, not a full reply: no model, no tokens.
     if (followKey && !tagsSomeoneElse && !offline && namesHere.size === 0 && !mentionsAvaByName(ownText, namesHere) && !isBotAddressed(context, botIds) && mistypesAvaName(ownText)
       && (typoAskedAt.get(followKey) ?? 0) < Date.now() - 30 * 60_000 && (typoAskedAt.get(jid) ?? 0) < Date.now() - 5 * 60_000) {
@@ -549,6 +593,14 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       const quotedAudioInfo = context.quotedMessage ? findAudioMessage(context.quotedMessage) : null;
       const quotedAudio = quotedAudioInfo?.voiceNote ? { key: { ...message.key, id: undefined }, message: context.quotedMessage } as WAMessage : undefined;
       const quotedIsImage = Boolean(context.quotedMessage && parseWhatsAppMessageContent(context.quotedMessage).isImage);
+      const ownDocumentInfo = findMediaMessage(message.message);
+      const quotedDocumentInfo = context.quotedMessage ? findMediaMessage(context.quotedMessage) : null;
+      const quotedDocument = quotedDocumentInfo?.kind === "document" ? {
+        key: { ...message.key, id: context.quotedId ?? undefined, participant: context.quotedAuthor },
+        message: context.quotedMessage,
+      } as WAMessage : undefined;
+      const document = ownDocumentInfo?.kind === "document" ? message : quotedDocument;
+      const documentSender = ownDocumentInfo?.kind === "document" ? sender : quotedDocument ? context.quotedAuthor : undefined;
       // People they tag read as names, so "this is who I meant @Tunde" makes sense to her.
       const members = groupMembers.get(jid);
       const tagged = context.mentionedJids
@@ -565,7 +617,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       const text = `${windowNote}${recentThread(jid)}${body}${taggedNote}`.slice(0, 6_000);
       // Swiping to reply on a photo with "keep this" saves that photo, whoever sent it.
       const quotedMedia = context.quotedMessage ? findMediaMessage(context.quotedMessage) : null;
-      if (quotedMedia && !quotedMedia.voiceNote && senderUser) recentMedia.set(`${jid}|${senderUser}`, { ...quotedMedia, message: { key: { ...message.key, id: context.quotedId ?? undefined }, message: context.quotedMessage } as WAMessage, at: Date.now() });
+      if (quotedMedia && !quotedMedia.voiceNote && senderUser) recentMedia.set(`${jid}|${senderUser}`, { ...quotedMedia, message: { key: { ...message.key, id: context.quotedId ?? undefined, participant: context.quotedAuthor }, message: context.quotedMessage } as WAMessage, at: Date.now(), sourceSender: context.quotedAuthor });
       const image = ownIsImage ? message
         : quotedIsImage ? { key: { ...message.key, id: undefined }, message: context.quotedMessage } as WAMessage
         : undefined;
@@ -574,7 +626,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       // Sticker review runs inside the ordered chat lane; a slow review cannot let a later reply pass it.
       const groupSticker = Boolean(findStickerMessage(message.message) && !own.trim());
       const finalText = groupSticker ? `${windowNote}${recentThread(jid)}[They sent a sticker: a sticker]` : text;
-      void queueDirectMessage(socket, jid, message, { sender, name: displayNameForModel(message.pushName), text: finalText, fileRequestText: said, image, audio: quotedAudio, tagged: tagged.map(({ name, jid: taggedJid }) => ({ name, jid: taggedJid })), addressed: addressed || followingUp, sticker: groupSticker });
+      void queueDirectMessage(socket, jid, message, { sender, senderAliases: personIds(message.key as Parameters<typeof personIds>[0], sender), name: displayNameForModel(message.pushName), text: finalText, fileRequestText: said, image, document, documentSender, audio: quotedAudio, tagged: tagged.map(({ name, jid: taggedJid }) => ({ name, jid: taggedJid })), addressed: addressed || followingUp, sticker: groupSticker });
       return;
     }
     // Stickers in groups grow Ava's library (reviewed first); they never get a reply on their own.
@@ -784,7 +836,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     ].filter(Boolean);
     await say(parts.join("\n") || "Sorry, I couldn't send it just now.");
     if (sent.length) {
-      void callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: "-", recordReply: `(Sent a message to ${sent.join(", ")} for them.)`, skipUser: true }).catch(() => undefined);
+      pendingChatTasks.track([jid, ...aliases], callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: "-", recordReply: `(Sent a message to ${sent.join(", ")} for them.)`, skipUser: true }).then(() => undefined).catch(() => undefined));
       console.info(`Sent a message to ${sent.length} contact(s) on someone's request.`);
     }
   };
@@ -860,9 +912,9 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   };
 
   const recordAssistantTurn = (owner: string, aliases: string[], reply: string): void => {
-    void callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", {
+    pendingChatTasks.track([owner, ...aliases], callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", {
       chatId: owner, aliases, text: "-", recordReply: reply.slice(0, 4_000), skipUser: true,
-    }).catch(() => undefined);
+    }).then(() => undefined).catch(() => undefined));
   };
 
   const notifySavedFileInChat = (socket: WASocket, sendTo: string, text: string, quoted: WAMessage | undefined, mentionTarget?: string): Promise<void> => {
@@ -950,12 +1002,13 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     chatJid: string,
     work: () => Promise<void>,
     onError: (error: unknown) => Promise<void>,
+    identityKeys: string[] = [],
   ): void => {
     activeFileWork.set(chatJid, (activeFileWork.get(chatJid) ?? 0) + 1);
     const showTyping = () => { void socket.sendPresenceUpdate("composing", chatJid).catch(() => undefined); };
     showTyping();
     const typingTimer = setInterval(showTyping, 8_000);
-    void work().catch(async (error) => {
+    const task = Promise.resolve().then(work).catch(async (error) => {
       try { await onError(error); }
       catch { console.warn("A WhatsApp background task could not send its fallback reply."); }
     })
@@ -971,6 +1024,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         }
         void socket.sendPresenceUpdate("available").catch(() => undefined);
       });
+    pendingChatTasks.track([chatJid, ...identityKeys], task);
   };
 
   const startSavedFileRetrieval = (
@@ -989,7 +1043,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     async (error) => {
       console.warn(`Saved WhatsApp file retrieval failed: ${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}`);
       await say("Sorry, I couldn't get that file just now. Try again in a minute?");
-    });
+    }, [owner, ...aliases]);
 
   const startSavedFileUpload = (
     socket: WASocket,
@@ -1008,13 +1062,72 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     async (error) => {
       console.warn(`Saved WhatsApp file upload failed: ${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}`);
       await say("Sorry, I couldn't save that file just now. Try again in a minute?");
-    });
+    }, [owner, ...aliases]);
+
+  const startDocumentReadTask = (
+    socket: WASocket,
+    chatJid: string,
+    requestMessage: WAMessage,
+    source: WAMessage,
+    media: RecentMedia,
+    intent: DocumentIntent,
+    question: string,
+    taskKey: string,
+    owner: string,
+    aliases: string[],
+    group?: GroupDirectContext,
+  ): void => {
+    const mode = intent.kind === "summary" || intent.kind === "summary_and_save" ? "summary"
+      : intent.kind === "question" || intent.kind === "question_and_save" ? "question" : "walkthrough";
+    const sendResult = async (text: string): Promise<void> => {
+      const mention = group?.sender;
+      const reply = mention ? `${mentionTag(mention)} ${text}` : text;
+      await sendText(socket, chatJid, reply, quoteSourceMessage(source), mention ? [mention] : undefined);
+    };
+    runFileTask(socket, chatJid, async () => {
+      try {
+        const bytes = await downloadMediaMessage(source, "buffer", {}, {
+          logger: pino({ level: "silent" }),
+          reuploadRequest: socket.updateMediaMessage,
+        });
+        if (bytes.byteLength > MAX_DOCUMENT_BYTES) throw new Error("That document is larger than the 15 MB reading limit.");
+        const result = await callServiceApi<{ answer: string; notice?: string }>(apiUrl, apiToken, "/api/whatsapp/document", {
+          fileBase64: bytes.toString("base64"),
+          fileName: media.fileName || "shared document",
+          mimeType: media.mimeType,
+          mode,
+          question: question.slice(0, 2_000),
+        }, 300_000);
+        const bubbles = splitBubbles([result.answer, result.notice].filter(Boolean).join("\n\n"));
+        for (const bubble of bubbles) await sendResult(bubble);
+        const memoryQuestion = `[Asked me to ${mode === "question" ? `answer a question about` : mode === "summary" ? "summarize" : "go through"} ${media.fileName || "a document"}: ${question.slice(0, 800)}]`;
+        const compactAnswer = result.answer.replace(/\s+/g, " ").trim().slice(0, 3_500);
+        if (group) {
+          await callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", {
+            chatId: chatJid, aliases: [], text: `${group.name}: ${memoryQuestion}`, recordReply: compactAnswer,
+          }).catch(() => console.warn("A WhatsApp document answer could not be saved to group memory."));
+          if (owner) await noteForPerson(socket, chatJid, requestMessage, `They asked me to ${mode === "summary" ? "summarize" : mode === "question" ? "answer a question about" : "go through"} ${media.fileName || "a document"}. I replied: "${compactAnswer}"`);
+        } else {
+          await callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", {
+            chatId: owner, aliases, text: memoryQuestion, recordReply: compactAnswer,
+          }).catch(() => console.warn("A WhatsApp document answer could not be saved to memory."));
+        }
+      } finally {
+        activeDocumentReads.finish(taskKey);
+      }
+    }, async (error) => {
+      activeDocumentReads.finish(taskKey);
+      const detail = error instanceof Error && error.message.startsWith("That document is larger")
+        ? error.message : "Sorry, I couldn't read that document just now. Could you try sending it again?";
+      await sendResult(detail);
+    }, [owner, ...aliases]);
+  };
 
   const processDirectMessage = async (
     socket: WASocket,
     jid: string,
     message: WAMessage,
-    group?: { sender?: string; name: string; text: string; fileRequestText?: string; image?: WAMessage; audio?: WAMessage; tagged?: Array<{ name: string; jid: string }>; addressed?: boolean; sticker?: boolean },
+    group?: GroupDirectContext,
     inboxKey?: string,
   ): Promise<"complete" | "checking" | "retry"> => {
     const parsed = group ? { text: group.text, isImage: false } : parseWhatsAppMessageContent(message.message);
@@ -1043,9 +1156,10 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     };
     const imageSource = group ? group.image : (parsed.isImage ? message : undefined);
     const audioSource = group ? group.audio : (ownAudio?.voiceNote ? message : undefined);
-    const ownMedia = group ? null : findMediaMessage(message.message);
+    const ownMedia = group ? (group.document ? findMediaMessage(group.document.message) : null) : findMediaMessage(message.message);
     if (ownMedia && !ownMedia.voiceNote) {
-      recentMedia.set(jid, { ...ownMedia, message, at: Date.now() });
+      const mediaMessage = group?.document ?? message;
+      recentMedia.set(group ? `${jid}|${bareUserId(group.sender ?? "")}` : jid, { ...ownMedia, message: mediaMessage, at: Date.now(), sourceSender: group?.documentSender });
       if (recentMedia.size > 500) recentMedia.delete(recentMedia.keys().next().value as string);
     }
     const fileOnly = Boolean(ownMedia && !ownMedia.voiceNote && ownMedia.kind !== "image" && (ownMedia.kind !== "audio" || !audioSource));
@@ -1054,30 +1168,31 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     const stickerNote = findStickerMessage(message.message) && (!group || group.sticker)
       ? (await learnSticker(socket, message).catch(() => null)) ?? "a sticker" : null;
     const contactCards = !group ? findContacts(message.message) : [];
+    const replyContext = group ? null : getMessageContext(message.message);
     if (!parsed.text && !imageSource && !audioSource && !fileOnly && !stickerNote && !contactCards.length) {
       if (!group) await say("I couldn't read that message on my side. Could you send it again as text, a picture, or a file?");
       return directHandled ? "complete" : "retry";
     }
     const speakerIds = group ? personIds(message.key as Parameters<typeof personIds>[0], group.sender ?? message.participant) : [];
     // A reply to one of the bot's WhatsApp Status posts (scam alert or tip) carries that post.
-    const replyContext = group ? null : getMessageContext(message.message);
     const statusReply = replyContext?.quotedRemoteJid === "status@broadcast"
       ? { messageId: replyContext.quotedId, quoted: (replyContext.quotedMessage ? parseWhatsAppMessageContent(replyContext.quotedMessage).text : null) ?? undefined }
       : undefined;
     // Which message they swiped to reply to (WhatsApp "reply"), so a bare "nope" makes sense.
     const quotedText = !group && !statusReply && replyContext?.quotedMessage ? parseWhatsAppMessageContent(replyContext.quotedMessage).text : null;
     const quotedFromBot = Boolean(quotedText && isBotAddressedQuote(replyContext!, [socket.user?.id ?? "", socket.user?.lid ?? ""]));
-    // Long pastes are cut: a real message to check fits easily, and it caps what one message can cost.
+    // Keep the full parser allowance so later items in a forwarded list still reach the checker.
     let text = (group?.sticker ? group.text.replace("[They sent a sticker: a sticker]", `[They sent a sticker: ${stickerNote ?? "a sticker"}]`)
-      : parsed.text ?? (stickerNote ? `[They sent a sticker: ${stickerNote}]` : "")).slice(0, 4_000);
+      : parsed.text ?? (stickerNote ? `[They sent a sticker: ${stickerNote}]` : ""));
+    text = limitWhatsAppText(text);
     let checkStarted = false;
     let turnImage: { base64: string; mimeType: "image/jpeg" | "image/png" | "image/webp" } | undefined;
     // A sticker: Ava sees it (first and last frame for animated ones), so she can react in context.
     const stickerBytes = stickerNote && message.key.id ? lastStickerImage.get(message.key.id) : undefined;
     if (stickerBytes) turnImage = await stickerPreview(new Uint8Array(Buffer.from(stickerBytes, "base64"))).catch(() => undefined);
-    const finishExchange = (startedAt: number) => {
+    const finishExchange = async (startedAt: number): Promise<void> => {
       const finalAnswer = answered.filter((line) => !CHECK_ACKS.has(line)).join(" ");
-      if (group && finalAnswer) noteForPerson(socket, jid, message, `They asked: "${text.slice(0, 1_500)}". You replied: "${finalAnswer.slice(0, 1_500)}"`);
+      if (group && finalAnswer) await noteForPerson(socket, jid, message, `They asked: "${text.slice(0, 1_500)}". You replied: "${finalAnswer.slice(0, 1_500)}"`);
       // Another message in this chat may still be in hand: then "typing…" stays on.
       if (!activeChecks.get(jid)?.length && (chatWork.get(jid) ?? 0) <= 1 && !activeFileWork.has(jid)) void socket.sendPresenceUpdate("paused", jid).catch(() => undefined);
       void socket.sendPresenceUpdate("available").catch(() => undefined);
@@ -1133,7 +1248,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
                 else await say(reply);
               }
               if (!written) {
-                void callServiceApi(apiUrl, apiToken, "/api/whatsapp/cases", {
+                await callServiceApi(apiUrl, apiToken, "/api/whatsapp/cases", {
                   chatId: jid, submission: claimToCheck.slice(0, 8_000), urls: collectHttpUrls(claimToCheck), replyText: replies.join("\n"), response: result,
                 }).catch(() => console.warn("The WhatsApp case could not be saved to memory."));
               }
@@ -1146,7 +1261,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             clearInterval(typingTimer);
             activeChecks.set(jid, (activeChecks.get(jid) ?? []).filter((check) => check !== entry));
             if (!activeChecks.get(jid)?.length) activeChecks.delete(jid);
-            finishExchange(entry.startedAt);
+            await finishExchange(entry.startedAt);
             if (inboxKey && dmInbox) {
               try {
                 if (checkCompleted) {
@@ -1166,6 +1281,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           if (checkTails.get(jid) === checkTail) checkTails.delete(jid);
         });
       checkTails.set(jid, checkTail);
+      pendingChatTasks.track([jid, ...aliases], checkTail);
     };
     const chatTail = (chatTails.get(jid) ?? Promise.resolve())
       .then(async () => {
@@ -1183,7 +1299,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             const reply = !saved ? "Sorry, I couldn't save that contact just now. Try again in a minute?"
               : `Saved ${names} 👍 Just tell me if you want me to send ${contactCards.length > 1 ? "any of them" : "them"} a message.`;
             await say(reply);
-            void callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: `[Shared contact card: ${names}]`, recordReply: reply }).catch(() => undefined);
+            pendingChatTasks.track([jid, ...aliases], callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: `[Shared contact card: ${names}]`, recordReply: reply }).then(() => undefined).catch(() => undefined));
             return;
           }
           // Waiting for a yes/no on a message to one of their contacts?
@@ -1200,11 +1316,115 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               return;
             }
           }
+          const mediaKey = group ? `${jid}|${bareUserId(group.sender ?? "")}` : jid;
+          const choiceKey = documentChoiceKey(jid, group?.senderAliases ?? group?.sender);
+          const pendingDocument = pendingDocumentChoices.get(choiceKey);
+          const currentDocumentSource = group?.document
+            ?? (!group && ownMedia?.kind === "document" ? message : undefined)
+            ?? (!group && replyContext?.quotedMessage && findMediaMessage(replyContext.quotedMessage)?.kind === "document"
+              ? { key: { ...message.key, id: replyContext.quotedId ?? undefined }, message: replyContext.quotedMessage } as WAMessage
+              : undefined);
+          const recentDocument = recentMedia.get(mediaKey);
+          const recentDocumentChoice = recentDocument && isPotentialDocument(recentDocument)
+            && Date.now() - recentDocument.at < RECENT_MEDIA_MS
+            ? { media: recentDocument, source: recentDocument.message, sender: recentDocument.sourceSender }
+            : undefined;
+          const requestText = group ? group.fileRequestText ?? "" : parsed.text ?? "";
+          const documentIntent = detectDocumentIntent(requestText);
+          const currentDocumentMedia = currentDocumentSource ? findMediaMessage(currentDocumentSource.message) : null;
+          const currentFile = currentDocumentMedia?.kind === "document" && currentDocumentSource
+            ? { media: { ...currentDocumentMedia, message: currentDocumentSource, at: Date.now(), sourceSender: group?.documentSender }, source: currentDocumentSource, sender: group?.documentSender }
+            : undefined;
+          const currentDocument = currentFile && isPotentialDocument(currentDocumentMedia)
+            ? currentFile
+            : undefined;
+          const selectedDocument = currentFile ?? pendingDocument ?? recentDocumentChoice;
+          const documentOwner = currentFile?.sender ?? pendingDocument?.sender ?? recentDocumentChoice?.sender;
+          if (group && selectedDocument && !isDocumentSender(group.senderAliases ?? group.sender, documentOwner)) {
+            if (documentIntent) {
+              if (documentOwner) {
+                const ownerMention = mentionTag(documentOwner);
+                await sendText(socket, jid, `${ownerMention} I can only read or save this for the person who sent it. Please ask me yourself if you want me to go through it, summarize it, or keep it.`, message, [documentOwner]);
+              } else await say("I can only read that after the person who sent it asks me directly.");
+            }
+            return;
+          }
+          if (selectedDocument && !documentIntent && isDocumentChoiceAcknowledgement(requestText) && pendingDocument) {
+            await say("Which would you like: a summary, a walkthrough, or just to save it for later?");
+            return;
+          }
+          if (pendingDocument && !documentIntent && isDocumentChoiceDecline(requestText)) {
+            pendingDocumentChoices.delete(choiceKey);
+            await say("No worries. If you change your mind, just tell me to summarize it, go through it, or save it.");
+            return;
+          }
+          if (currentDocument && !documentIntent) {
+            pendingDocumentChoices.set(choiceKey, currentDocument);
+            const prompt = "I got the file. Want me to go through it, summarize it, or just save it for later?";
+            if (group?.sender) {
+              await sendText(socket, jid, `${mentionTag(group.sender)} ${prompt}`, currentDocument.source, [group.sender]);
+              groupFollowUps.set(`${jid}|${bareUserId(group.sender)}`, Date.now() + GROUP_FOLLOW_UP_MS);
+            } else await say(prompt);
+            return;
+          }
+          if (documentIntent && selectedDocument) {
+            const supported = isPotentialDocument(findMediaMessage(selectedDocument.source.message));
+            pendingDocumentChoices.take(choiceKey);
+            const shouldSave = documentIntent.kind === "save" || documentIntent.kind === "summary_and_save" || documentIntent.kind === "walkthrough_and_save" || documentIntent.kind === "question_and_save";
+            const shouldRead = documentIntent.kind !== "save";
+            const ownerIds = group ? speakerIds : [jid, ...aliases];
+            if (shouldRead && !supported && !shouldSave) {
+              await say("I can read PDF and Word DOCX files. This file type isn't supported for reading yet.");
+              return;
+            }
+            if (shouldSave && !ownerIds.length) {
+              await say("I couldn't match this chat to your saved files, so I can't safely keep that attachment yet.");
+              return;
+            }
+            if (shouldSave && ownerIds.length) {
+              const saveKey = `${mediaKey}|${selectedDocument.source.key.id ?? selectedDocument.media.at}`;
+              if (fileSaveTasks.begin(saveKey)) {
+                const [label, tags = ""] = (selectedDocument.media.fileName || "document").split(/\s*\|\s*/, 2);
+                const saveSay = group?.sender
+                  ? async (reply: string) => sendText(socket, jid, `${mentionTag(group.sender!)} ${reply}`, message, [group.sender!])
+                  : say;
+                startSavedFileUpload(socket, ownerIds[0]!, ownerIds.slice(1), label || "document", saveSay,
+                  splitTags(tags), mediaKey, jid, selectedDocument.media, saveKey);
+              } else if (!shouldRead) {
+                await say("I'm already keeping that document for you.");
+                return;
+              }
+            }
+            if (shouldRead && !supported) {
+              await say("I'll keep that file for you. I can read PDF and Word DOCX files if you want me to go through one.");
+              return;
+            }
+            if (shouldRead) {
+              const ack = documentIntent.kind === "summary" || documentIntent.kind === "summary_and_save"
+                ? "Lemme read through it and pull out the main points for you."
+                : documentIntent.kind === "question" || documentIntent.kind === "question_and_save" ? "Lemme check the document and find that for you."
+                  : "Lemme go through it for you.";
+              const readOwner = ownerIds[0] ?? jid;
+              const taskKey = `${readOwner}|${selectedDocument.source.key.id ?? selectedDocument.media.at}|${documentIntent.kind}|${requestText.trim().toLowerCase().replace(/\s+/g, " ").slice(0, 500)}`;
+              if (!activeDocumentReads.begin(taskKey)) {
+                await say("I'm already reading that document for you; I'll send the answer as soon as I'm done.");
+                return;
+              }
+              try { await say(ack); }
+              catch (error) { activeDocumentReads.finish(taskKey); throw error; }
+              if (!group) directHandled = true;
+              startDocumentReadTask(socket, jid, message, selectedDocument.source, selectedDocument.media,
+                documentIntent, requestText, taskKey, readOwner, ownerIds.slice(1), group);
+              return;
+            }
+            await say("I'll keep that document for you.");
+            return;
+          }
           if (fileOnly && !text) {
             // A file with no message: it may be something to keep, not something to check.
             const reply = "Got it. Want me to keep this for you? Then you can ask me for it anytime.";
             await say(reply);
-            void callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: `[Sent a ${ownMedia!.kind}${ownMedia!.fileName ? `: ${ownMedia!.fileName}` : ""}]`, recordReply: reply }).catch(() => undefined);
+            pendingChatTasks.track([jid, ...aliases], callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: `[Sent a ${ownMedia!.kind}${ownMedia!.fileName ? `: ${ownMedia!.fileName}` : ""}]`, recordReply: reply }).then(() => undefined).catch(() => undefined));
             return;
           }
           if (imageSource) {
@@ -1246,9 +1466,17 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           if (quotedText && text) text = `[Replying to ${quotedFromBot ? "your message" : "this message"}: "${quotedText.replace(/\s+/g, " ").slice(0, 400)}"]\n${text}`;
           if (statusReply) text = `[They replied to your WhatsApp Status post${statusReply.quoted ? `: "${statusReply.quoted.slice(0, 600)}"` : ""}]\n${text}`;
           if (!group && FORGET_COMMAND.test(text)) {
-            await callServiceApi(apiUrl, apiToken, "/api/whatsapp/forget", { chatId: jid });
-            recentMedia.delete(jid);
-            await say("Done. I've deleted everything I remembered about this chat, including any files you asked me to keep.");
+            try {
+              for (const welcome of scheduledWelcomes.get(jid) ?? []) welcome.abort();
+              await pendingChatTasks.waitFor([jid, ...aliases]);
+              await callServiceApi(apiUrl, apiToken, "/api/whatsapp/forget", { chatId: jid });
+              await Promise.all([dmActivity?.forgetChat(jid), dmInbox?.forgetChat(jid)]);
+              recentMedia.delete(jid);
+              await say("Done. I've deleted everything I remembered about this chat, including any files you asked me to keep.");
+            } catch (error) {
+              console.warn(`WhatsApp forget could not finish: ${error instanceof Error ? error.message.slice(0, 140) : "unknown error"}`);
+              await say("I couldn't finish deleting your chat data just now. Please try again shortly.");
+            }
             return;
           }
           const linkCode = !group && !imageSource ? text.match(/^\s*!?link\s*(\d{3})\s*-?\s*(\d{3})\s*$/i) : null;
@@ -1308,9 +1536,22 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             checkSettings = turn.settings;
             // First time they message Ava: after her answer (or once a check finishes), say what she can do.
             if (turn.firstContact && !group) {
-              void delay(turn.action === "reply" ? 4_000 : 90_000).then(() => sendText(socket, jid, WELCOME_CAPABILITIES)).then(
-                () => callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: "-", recordReply: WELCOME_CAPABILITIES, skipUser: true }),
-              ).catch(() => undefined);
+              const controller = new AbortController();
+              const controllers = scheduledWelcomes.get(jid) ?? new Set<AbortController>();
+              controllers.add(controller);
+              scheduledWelcomes.set(jid, controllers);
+              const welcomeTask = (async () => {
+                try {
+                  if (!await delayUnlessAborted(turn.action === "reply" ? 4_000 : 90_000, controller.signal)) return;
+                  await sendText(socket, jid, WELCOME_CAPABILITIES);
+                  if (!controller.signal.aborted) await callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", { chatId: jid, aliases, text: "-", recordReply: WELCOME_CAPABILITIES, skipUser: true }).catch(() => undefined);
+                } catch { /* onboarding is optional; the user's message has already been handled */ }
+                finally {
+                  controllers.delete(controller);
+                  if (controllers.size === 0) scheduledWelcomes.delete(jid);
+                }
+              })();
+              pendingChatTasks.track([jid, ...aliases], welcomeTask);
             }
             // An emoji reaction on their message, the way a friend taps 😂 (with or instead of a reply).
             if (turn.react && message.key.id) {
@@ -1326,9 +1567,9 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               if (!sent && !group) await say("😄");
               if (sent) {
                 if (!group) directHandled = true;
-                void callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", {
+                pendingChatTasks.track([jid, ...aliases], callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", {
                   chatId: jid, aliases, text: "-", recordReply: `[Sent a ${turn.sticker} sticker]`, skipUser: true,
-                }).catch(() => undefined);
+                }).then(() => undefined).catch(() => undefined));
               }
               return;
             }
@@ -1414,9 +1655,9 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               await say("Lemme pull that up for you.");
               if (!group) directHandled = true;
               if (fastFileMatch) {
-                void callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", {
+                pendingChatTasks.track([jid, ...aliases], callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", {
                   chatId: jid, aliases, text: group ? `${group.name}: ${text}` : text, recordReply: "Lemme pull that up for you.",
-                }).catch(() => undefined);
+                }).then(() => undefined).catch(() => undefined));
               } else {
                 recordAssistantTurn(ownerIds[0]!, ownerIds.slice(1), "Lemme pull that up for you.");
                 recordAssistantTurn(jid, [], "Lemme pull that up for you.");
@@ -1472,7 +1713,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           console.info("Sent a WhatsApp fallback response.");
         } finally {
           clearInterval(typingTimer);
-          if (!checkStarted) finishExchange(startedAt);
+          if (!checkStarted) await finishExchange(startedAt);
         }
       })
       .catch(() => undefined)
@@ -1489,7 +1730,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     socket: WASocket,
     jid: string,
     message: WAMessage,
-    group?: { sender?: string; name: string; text: string; fileRequestText?: string; image?: WAMessage; audio?: WAMessage; tagged?: Array<{ name: string; jid: string }>; addressed?: boolean; sticker?: boolean },
+    group?: GroupDirectContext,
     inboxKey?: string,
   ): boolean => {
     if (inboxKey && activeInboxWork.has(inboxKey)) return true;
@@ -1502,6 +1743,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     }
     if (inboxKey && !activeInboxWork.claim(inboxKey)) return true;
     const queued = directWorkQueue.enqueue(jid, async () => {
+      if (!group && dmInbox?.isForgottenMessage(jid, Date.now() - ageMs(message))) return "complete" as const;
       if (inboxKey && dmInbox) await dmInbox.noteAttempt(inboxKey).catch((error: unknown) => {
         console.warn(`WhatsApp DM recovery attempt could not be recorded: ${error instanceof Error ? error.message.slice(0, 140) : "unknown error"}`);
       });
@@ -1576,6 +1818,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   }
 
   scanQueue.start();
+  console.log(`WhatsApp chat work is limited to ${MAX_CONCURRENT_CHATS} simultaneous chats with up to ${MAX_QUEUED_MESSAGES} queued messages.`);
   console.log(`Scanning new WhatsApp messages every ${Math.round(scanIntervalMs / 1_000)} seconds.`);
   let presenceTimer: NodeJS.Timeout | undefined;
   let proactiveTimer: NodeJS.Timeout | undefined;
@@ -1828,7 +2071,7 @@ async function writePrivateHtml(path: string, html: string): Promise<void> {
 
 async function callServiceApi<T = unknown>(apiUrl: string, token: string | undefined, path: string, body: unknown, timeoutMs = 45_000): Promise<T> {
   if (!token) throw new Error("INVESTIGATION_API_TOKEN is required for WhatsApp memory.");
-  const response = await fetch(new URL(path, apiUrl), {
+  const response = await fetch(new URL(sitePath(path), apiUrl), {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify(body),
@@ -1840,7 +2083,7 @@ async function callServiceApi<T = unknown>(apiUrl: string, token: string | undef
 
 async function answerStableProductQuestion(apiUrl: string, token: string | undefined, text: string): Promise<string | null> {
   if (!token || !isProductQuestionCandidate(text)) return null;
-  const response = await fetch(new URL("/api/assistant/answers", apiUrl), {
+  const response = await fetch(new URL(sitePath("/api/assistant/answers"), apiUrl), {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify({ question: text }),
@@ -1862,7 +2105,7 @@ async function runInvestigation(
 ): Promise<InvestigationResponse> {
   const headers = new Headers({ "content-type": "application/json", accept: "text/event-stream" });
   if (token) headers.set("authorization", `Bearer ${token}`);
-  const response = await fetch(new URL("/api/investigations", apiUrl), {
+  const response = await fetch(new URL(sitePath("/api/investigations"), apiUrl), {
     method: "POST",
     headers,
     body: JSON.stringify({ text, urls: collectHttpUrls(text), language: settings?.language?.slice(0, 40) || "English", region: settings?.region?.slice(0, 80) || "Nigeria" }),
@@ -1929,6 +2172,12 @@ function isProductQuestionCandidate(text: string): boolean {
     || /\b(what can you do|how does this work|what does is it real do|what sources do you check|how do you check claims|how do you handle privacy)\b/i.test(text);
 }
 
+function boundedInteger(raw: string | undefined, fallback: number, minimum: number, maximum: number): number {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value === 0) return fallback;
+  return Math.min(maximum, Math.max(minimum, Math.floor(value)));
+}
+
 function getApiUrl(): string {
   const value = process.env.INVESTIGATION_API_URL?.trim() || "http://localhost:3000";
   const url = new URL(value);
@@ -1946,10 +2195,17 @@ function delay(milliseconds: number): Promise<void> {
   return new Promise((resolveDelay) => setTimeout(resolveDelay, milliseconds));
 }
 
-/** Splits a model reply on "---" lines into at most 3 WhatsApp messages. */
-export function splitBubbles(reply: string): string[] {
-  // "---" on its own line splits messages; so does " --- " written inline by mistake.
-  const parts = reply.split(/^\s*-{3,}\s*$|[ \t]+-{3}[ \t]+/m).map((part) => part.trim()).filter(Boolean);
-  if (parts.length <= 3) return parts.length ? parts : [reply.trim()];
-  return [...parts.slice(0, 2), parts.slice(2).join("\n")];
+function delayUnlessAborted(milliseconds: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolveDelay) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", abort);
+      resolveDelay(true);
+    }, milliseconds);
+    const abort = () => {
+      clearTimeout(timer);
+      resolveDelay(false);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+  });
 }
