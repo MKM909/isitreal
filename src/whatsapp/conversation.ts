@@ -394,12 +394,26 @@ function quickConversationReply(
   const conversationalText = options.group ? currentGroupMessage(message) : message;
   const text = conversationalText.trim().replace(/\s+/g, " ");
   const pidgin = /pidgin/i.test(memory.profile?.language ?? "");
+  const lastAssistant = [...memory.turns].reverse().find((turn) => turn.role === "assistant")?.text ?? "";
+  const statusNudge = /^[?!.…\s]+$/.test(text)
+    || (text.length <= 160 && /\b(?:any update|are you done|done yet|still checking|(?:it|this)(?:'s| is) taking (?:so )?long|why.{0,50}taking (?:so )?long|what(?:'s| is) taking so long)\b/i.test(text));
+  if (statusNudge) {
+    if (memory.inProgress?.length) {
+      return quickReplyDecision("There are a few things to check, so it’s taking a little longer. I’ll send what I can confirm and say clearly what I couldn’t.");
+    }
+    if (/couldn.t complete|couldn.t finish|check failed|check stopped|didn.t get a complete result|try again shortly/i.test(lastAssistant)) {
+      return quickReplyDecision("Sorry, I couldn't finish that check. Send the original message again and I'll retry it.");
+    }
+    return quickReplyDecision("I'm here. What would you like me to check?");
+  }
+  if (/^(?:check|look at|verify) this[.!?\s]*$/i.test(text)) {
+    return quickReplyDecision("Sure, send it over and I'll check it for you.");
+  }
   const thanks = /^(?:thanks?|thank you|thx|tnx|cheers|appreciate it)(?:\s+(?:so much|a lot|very much))?[.!\s🙏😊🙂]*$/i.test(text);
   if (thanks && (!options.group || options.addressed)) {
     return quickReplyDecision(pidgin ? "No wahala." : "Anytime.");
   }
 
-  const lastAssistant = [...memory.turns].reverse().find((turn) => turn.role === "assistant")?.text ?? "";
   const lastCase = memory.cases.at(-1);
   const lastCaseAt = lastCase ? Date.parse(lastCase.at) : Number.NaN;
   const recentRiskyLinkCheck = Number.isFinite(lastCaseAt) && Date.now() - lastCaseAt >= 0 && Date.now() - lastCaseAt <= 60 * 60_000

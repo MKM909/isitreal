@@ -20,6 +20,20 @@ export function createProgressMessageSelector(): (stage: string) => string | nul
   };
 }
 
+/** Short plain-English description used when a check stops before it can return findings. */
+export function plainProgressStage(stage: string | undefined): string {
+  switch (stage) {
+    case "understanding": return "reading the message and separating the different offers";
+    case "fact_check_sources": return "looking for earlier fact-checks";
+    case "official_sources": return "checking official programme pages";
+    case "news_sources": return "checking trusted news reports";
+    case "link_check": return "checking the links and where they lead";
+    case "synthesis": return "putting the findings together";
+    case "search": return "looking up the answer";
+    default: return "checking the information";
+  }
+}
+
 /** Greetings that need no model call: answered instantly. */
 export function instantGreetingReply(text: string): string | null {
   if (!/^(?:hi|hello|hey|hiya|howdy|yo|good (?:morning|afternoon|evening)|how far|wetin dey)(?: there| o| oo| bot)?[\s!.?👋]*$/i.test(text.trim())) return null;

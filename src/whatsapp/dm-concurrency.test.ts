@@ -6,6 +6,7 @@ import type { ModelJsonRequest } from "../agent/model";
 import { decideConversationTurn, type ConversationContext } from "./conversation";
 import { DmActivityLedger, type DmActivityStore } from "./dm-activity";
 import { KeyedWorkQueue } from "./keyed-work-queue";
+import { ActiveConversationTurns } from "./conversation-turns";
 
 class MemoryStore implements DmActivityStore {
   private readonly values = new Map<string, unknown>();
@@ -15,6 +16,49 @@ class MemoryStore implements DmActivityStore {
 }
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+test("keeps 50 DM chats running at once while a new message supersedes only its own draft", async () => {
+  const queue = new KeyedWorkQueue(100, 50);
+  const turns = new ActiveConversationTurns();
+  let active = 0;
+  let peak = 0;
+  let started = 0;
+  let markReady!: () => void;
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => { markReady = resolve; });
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  const controllers: AbortController[] = [];
+  const jobs = Array.from({ length: 50 }, (_, index) => {
+    const jid = `concurrent-${index}`;
+    const generation = turns.reserve(jid, { inboxKey: `inbox-${index}`, messageId: `message-${index}` });
+    const controller = turns.begin(jid, generation, { inboxKey: `inbox-${index}`, messageId: `message-${index}` });
+    controllers.push(controller);
+    const queued = queue.enqueue(jid, async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      started += 1;
+      if (started === 50) markReady();
+      try { await blocked; }
+      finally {
+        active -= 1;
+        turns.finish(jid, controller);
+      }
+    });
+    assert.equal(queued.accepted, true);
+    return queued.done;
+  });
+
+  await ready;
+  assert.equal(peak, 50);
+  turns.reserve("concurrent-17", { inboxKey: "inbox-50", messageId: "message-50" });
+  assert.equal(controllers[17]!.signal.aborted, true);
+  assert.equal(controllers[16]!.signal.aborted, false);
+  assert.equal(controllers[18]!.signal.aborted, false);
+
+  release();
+  await Promise.all(jobs);
+  assert.equal(queue.active, 0);
+});
 
 test("handles 50 new DMs with interleaved checks, search, replies and acknowledgements", async () => {
   const queue = new KeyedWorkQueue(500, 50);

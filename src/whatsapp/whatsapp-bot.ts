@@ -9,7 +9,7 @@ import pino from "pino";
 import type { InvestigationResponse } from "@/agent/contracts";
 import { avaLikeFirstName, createGroupLoopGuard, isGroupFollowUp, mistypesAvaName, nameMatchScore, collectHttpUrls, findAudioMessage, findContacts, findMediaMessage, findStickerMessage, formatInvestigationReply, hasUserContent, limitWhatsAppText, mentionsAvaByName, parseWhatsAppMessageContent, quoteSourceMessage, splitBubbles } from "./message-utils";
 import { waitForConnectionClose } from "./connection-lifecycle";
-import { createProgressMessageSelector, INITIAL_INVESTIGATION_ACKNOWLEDGEMENT } from "./progress-messages";
+import { createProgressMessageSelector, INITIAL_INVESTIGATION_ACKNOWLEDGEMENT, plainProgressStage } from "./progress-messages";
 import { createWhatsAppQrPage, createWhatsAppQrStatusPage } from "./qr-html";
 import qrcodeTerminal from "qrcode-terminal";
 import {
@@ -28,6 +28,7 @@ import { randomUUID } from "node:crypto";
 import { selectWhatsAppWebVersion } from "./wa-version";
 import { KeyedWorkQueue } from "./keyed-work-queue";
 import { ActiveDmInboxWork, DurableDmInbox } from "./dm-inbox";
+import { ActiveConversationTurns } from "./conversation-turns";
 import { DmActivityLedger, UNATTENDED_DM_SCAN_INTERVAL_MS, dmActivityMessageKey, planUnattendedDmRecovery } from "./dm-activity";
 import { ChatTaskRegistry } from "./chat-task-registry";
 import { fileSaveDisposition, FileSaveTracker, isClearSavedFileRequest, isExplicitFileResend, isExplicitFileSaveRequest, needsFileClarification, RecentFileDeliveryTracker, shouldPauseAfterBackgroundWork, staleSaveReply } from "./file-delivery";
@@ -141,11 +142,13 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   let queueDepth = 0;
   // One queue per chat: messages from the same person stay in order, different people run in parallel.
   const chatTails = new Map<string, Promise<void>>();
+  const activeConversationTurns = new ActiveConversationTurns();
+  const inboxTurnsWithConversationContext = new Set<string>();
   // Admission happens before sticker review, image preparation or any other async preprocessing.
   const directWorkQueue = new KeyedWorkQueue(MAX_QUEUED_MESSAGES, MAX_CONCURRENT_CHATS);
   // Checks run in their own lane per chat, so the conversation lane stays free for follow-ups.
   const checkTails = new Map<string, Promise<void>>();
-  const activeChecks = new Map<string, Array<{ claim: string; startedAt: number }>>();
+  const activeChecks = new Map<string, Array<{ claim: string; startedAt: number; stage: string }>>();
   const CHECK_ACKS = new Set<string>([INITIAL_INVESTIGATION_ACKNOWLEDGEMENT]);
   const SEARCH_ACK = "Ok, let me look it up.";
   const QUEUED_CHECK_ACK = "Got it. I'm still finishing your earlier check, so I'll look at this one right after.";
@@ -1130,7 +1133,9 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     message: WAMessage,
     group?: GroupDirectContext,
     inboxKey?: string,
+    conversationGeneration?: number,
   ): Promise<"complete" | "checking" | "retry"> => {
+    let conversationController: AbortController | undefined;
     const parsed = group ? { text: group.text, isImage: false } : parseWhatsAppMessageContent(message.message);
     const ownAudio = group ? null : findAudioMessage(message.message);
     console.info(group ? "The bot was mentioned in a group." : `Received a direct WhatsApp message (${parsed.isImage ? "image" : ownAudio?.voiceNote ? "voice note" : ownAudio ? "audio file" : parsed.text ? "text" : findStickerMessage(message.message) ? "sticker" : findContacts(message.message).length ? "contact" : "other content"}).`);
@@ -1205,7 +1210,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     const startCheck = (claimToCheck: string, kind: "check" | "search" = "check"): void => {
       checkStarted = true;
       const busy = (activeChecks.get(jid)?.length ?? 0) > 0;
-      const entry = { claim: kind === "search" ? `Looking up: ${claimToCheck}` : claimToCheck, startedAt: Date.now() };
+      const entry = { claim: kind === "search" ? `Looking up: ${claimToCheck}` : claimToCheck, startedAt: Date.now(), stage: kind === "search" ? "search" : "understanding" };
       activeChecks.set(jid, [...(activeChecks.get(jid) ?? []), entry]);
       queueDepth += 1;
       const acknowledged = say(busy ? QUEUED_CHECK_ACK : kind === "search" ? SEARCH_ACK : INITIAL_INVESTIGATION_ACKNOWLEDGEMENT).catch(() => undefined);
@@ -1234,6 +1239,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             }
               const nextProgressMessage = createProgressMessageSelector();
               const result = await runInvestigation(apiUrl, apiToken, claimToCheck, (event) => {
+                entry.stage = event.stage;
                 const update = nextProgressMessage(event.stage);
                 if (!update || group) return; // keep groups quiet: no step-by-step updates
                 void sendText(socket, jid, update, quoteSourceMessage(message)).then(showTyping, () => undefined);
@@ -1257,7 +1263,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             console.info("Sent the final WhatsApp investigation response.");
           } catch (error) {
             console.warn(`WhatsApp check failed after ${Math.round((Date.now() - startedAt) / 1_000)}s: ${error instanceof Error ? error.message.slice(0, 200) : "unknown error"}`);
-            await say("I couldn’t complete the check just now. Please try again shortly, or use the Is It Real portal to submit the message.");
+            await say(`Sorry, the check stopped while I was ${plainProgressStage(entry.stage)}. I didn't get a complete result, so I can't say which offers are confirmed yet. Please send the list again and I'll retry it.`);
           } finally {
             clearInterval(typingTimer);
             activeChecks.set(jid, (activeChecks.get(jid) ?? []).filter((check) => check !== entry));
@@ -1268,6 +1274,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
                 if (checkCompleted) {
                   await dmInbox.complete(inboxKey);
                   if (message.key.id) await dmActivity?.markHandled(jid, message.key.id);
+                  if (inboxTurnsWithConversationContext.delete(inboxKey)) {
+                    for (const older of activeConversationTurns.takeSuperseded(jid)) {
+                      if (older.inboxKey) await dmInbox.complete(older.inboxKey);
+                      if (older.messageId) await dmActivity?.markHandled(jid, older.messageId);
+                    }
+                  }
                 } else await dmInbox.reschedule(inboxKey);
               } catch (error) {
                 console.warn(`WhatsApp DM recovery state could not be updated: ${error instanceof Error ? error.message.slice(0, 140) : "unknown error"}`);
@@ -1504,6 +1516,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           type TurnResult = { action: "reply" | "investigate" | "search" | "save_file" | "get_file" | "rename_file" | "delete_file" | "message_contact" | "ignore"; reply: string; claimToCheck: string; sticker?: string; react?: string; firstContact?: boolean; settings?: { region: string; language: string } };
           let fastFileMatch: FoundFiles | undefined;
           let turn: TurnResult | null = null;
+          let conversationDecisionReturned = false;
           // Clear retrieval requests use a scoped file search first rather than waiting for a full chat-model turn.
           // Ambiguous requests still go through the model and its conversation context.
           const currentUserText = group ? group.fileRequestText ?? "" : parsed.text ?? "";
@@ -1518,6 +1531,19 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             }
           }
           if (!turn) {
+            if (!group) {
+              conversationController = activeConversationTurns.begin(jid, conversationGeneration ?? activeConversationTurns.reserve(jid), {
+                inboxKey, messageId: message.key.id ?? undefined,
+              });
+              if (conversationController.signal.aborted) {
+                // The next message arrived while this one was being read or transcribed. Save its
+                // text without drafting a stale answer; the newer turn can answer both together.
+                await callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", {
+                  chatId: jid, aliases, text, recordOnly: true,
+                }).catch(() => undefined);
+                return;
+              }
+            }
             turn = await callServiceApi<TurnResult>(apiUrl, apiToken, "/api/whatsapp/turn", {
               chatId: jid,
               aliases,
@@ -1531,8 +1557,11 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               // Groups: who is speaking, so their own memory and files can help them (and only them).
               ...(group && speakerIds.length ? { speaker: { id: speakerIds[0], aliases: speakerIds.slice(1, 5) } } : {}),
               ...(group?.addressed ? { addressed: true } : {}),
-            }, turnImage ? 75_000 : undefined).catch(() => null);
+            }, turnImage ? 75_000 : undefined, conversationController?.signal).catch(() => null);
+            if (conversationController?.signal.aborted) return;
+            conversationDecisionReturned = turn !== null;
           }
+          if (conversationDecisionReturned && !group && inboxKey) inboxTurnsWithConversationContext.add(inboxKey);
           if (turn) {
             checkSettings = turn.settings;
             // First time they message Ava: after her answer (or once a check finishes), say what she can do.
@@ -1587,11 +1616,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
               const bubbles = splitBubbles(turn.reply);
               const sent: string[] = [];
               for (const [index, bubble] of bubbles.entries()) {
+                if (conversationController?.signal.aborted) return;
                 if (index > 0) showTypingIn();
                 await say(bubble);
                 sent.push(bubble);
               }
-              if (!group && sent.length) {
+              if (!group && sent.length && !conversationController?.signal.aborted) {
                 await callServiceApi(apiUrl, apiToken, "/api/whatsapp/turn", {
                   chatId: jid, aliases, text: "-", recordReply: `${sent.join("\n")}${turn.sticker ? `\n[Sent a ${turn.sticker} sticker]` : ""}`, skipUser: true,
                 }).catch(() => undefined);
@@ -1709,10 +1739,15 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
 
           startCheck(claimToCheck);
         } catch (error) {
+          if (conversationController?.signal.aborted) {
+            console.info("Recalibrating a WhatsApp reply around a newer message in the same chat.");
+            return;
+          }
           console.warn(`WhatsApp message failed after ${Math.round((Date.now() - startedAt) / 1_000)}s: ${error instanceof Error ? error.message.slice(0, 200) : "unknown error"}`);
           await say("I couldn’t complete the check just now. Please try again shortly, or use the Is It Real portal to submit the message.");
           console.info("Sent a WhatsApp fallback response.");
         } finally {
+          if (conversationController) activeConversationTurns.finish(jid, conversationController);
           clearInterval(typingTimer);
           if (!checkStarted) await finishExchange(startedAt);
         }
@@ -1760,7 +1795,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         return "complete" as const;
       }
       try {
-        return await processDirectMessage(socket, jid, message, group, inboxKey);
+        return await processDirectMessage(socket, jid, message, group, inboxKey, conversationGeneration);
       } catch (error) {
         console.warn(`WhatsApp DM processing failed: ${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}`);
         return "retry" as const;
@@ -1771,6 +1806,11 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       console.warn("WhatsApp inbox queue is full; incoming request left unprocessed.");
       return false;
     }
+    // Reserve arrival order before any media/preprocessing wait; a newer DM can replace an
+    // unfinished draft even if that draft has not reached its model call yet.
+    const conversationGeneration = !group
+      ? activeConversationTurns.reserve(jid, { inboxKey, messageId: message.key.id ?? undefined })
+      : undefined;
     queueDepth += 1;
     chatWork.set(jid, (chatWork.get(jid) ?? 0) + 1);
     // Typing starts on arrival, including while an earlier item is still being prepared.
@@ -1782,6 +1822,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           if (outcome === "complete") {
             await dmInbox.complete(inboxKey);
             if (message.key.id) await dmActivity?.markHandled(jid, message.key.id);
+            if (inboxTurnsWithConversationContext.delete(inboxKey)) {
+              for (const older of activeConversationTurns.takeSuperseded(jid)) {
+                if (older.inboxKey) await dmInbox.complete(older.inboxKey);
+                if (older.messageId) await dmActivity?.markHandled(jid, older.messageId);
+              }
+            }
           }
           else await dmInbox.reschedule(inboxKey);
         } catch (error) {
@@ -1794,6 +1840,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         console.warn(group ? "A WhatsApp group mention could not be processed." : "A WhatsApp message could not be processed.");
       })
       .finally(() => {
+        if (conversationGeneration !== undefined) activeConversationTurns.releaseReservation(jid, conversationGeneration);
         queueDepth = Math.max(0, queueDepth - 1);
         const work = (chatWork.get(jid) ?? 1) - 1;
         if (work > 0) chatWork.set(jid, work);
@@ -2075,13 +2122,13 @@ async function writePrivateHtml(path: string, html: string): Promise<void> {
   await chmod(path, 0o600);
 }
 
-async function callServiceApi<T = unknown>(apiUrl: string, token: string | undefined, path: string, body: unknown, timeoutMs = 45_000): Promise<T> {
+async function callServiceApi<T = unknown>(apiUrl: string, token: string | undefined, path: string, body: unknown, timeoutMs = 45_000, signal?: AbortSignal): Promise<T> {
   if (!token) throw new Error("INVESTIGATION_API_TOKEN is required for WhatsApp memory.");
   const response = await fetch(new URL(sitePath(path), apiUrl), {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}.`);
   return await response.json() as T;

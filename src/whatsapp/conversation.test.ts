@@ -191,6 +191,54 @@ test("answers a reply to Ava's link safety question without treating it as a new
   assert.equal(decision.claimToCheck, "");
 });
 
+test("a question mark while an investigation is running asks for an update instead of starting another check", async () => {
+  const model = {
+    generateJson: async () => ({}),
+    generateText: async () => { throw new Error("a check-status nudge must not call the model"); },
+  };
+  const decision = await decideConversationTurn(model, {
+    facts: [], cases: [], turns: [],
+    inProgress: [{ claim: "Several startup programme links", seconds: 42 }],
+  }, "???");
+
+  assert.equal(decision.action, "reply");
+  assert.equal(decision.claimToCheck, "");
+  assert.match(decision.reply, /still checking|send what I can confirm/i);
+
+  const delayQuestion = await decideConversationTurn(model, {
+    facts: [], cases: [], turns: [], inProgress: [{ claim: "Several links", seconds: 42 }],
+  }, "It's taking long 😂");
+  assert.equal(delayQuestion.action, "reply");
+  assert.equal(delayQuestion.claimToCheck, "");
+});
+
+test("a question mark after a failed check never replays the previous claim", async () => {
+  const model = {
+    generateJson: async () => ({}),
+    generateText: async () => { throw new Error("a bare follow-up must not start another model turn"); },
+  };
+  const decision = await decideConversationTurn(model, {
+    facts: [], cases: [],
+    turns: [{ role: "assistant", text: "I couldn't complete the check just now.", at: "now" }],
+  }, "???");
+
+  assert.equal(decision.action, "reply");
+  assert.equal(decision.claimToCheck, "");
+  assert.match(decision.reply, /couldn't finish|send the original message again/i);
+});
+
+test("a standalone 'check this' invites the attachment instead of complaining or inventing a claim", async () => {
+  const model = {
+    generateJson: async () => ({}),
+    generateText: async () => { throw new Error("the upload invitation is deterministic"); },
+  };
+  const decision = await decideConversationTurn(model, { facts: [], cases: [], turns: [] }, "Check this");
+
+  assert.equal(decision.action, "reply");
+  assert.equal(decision.claimToCheck, "");
+  assert.match(decision.reply, /send it over/i);
+});
+
 test("understands an untagged group reply after someone called Ava by name", async () => {
   const model = {
     generateJson: async () => ({}),
