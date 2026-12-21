@@ -25,6 +25,7 @@ import { postStatusByLid } from "@/whatsapp/status-relay";
 import { createStatusAckWaiter, StatusAckError } from "@/whatsapp/status-ack";
 import { avaVcard, bareUser, ContactBook, dueForIntro, dueForNudge, introMessage, needsSaving, nudgeMessage, savedContactName, type ContactRecord } from "./contact-book";
 import { isQuietHours } from "./proactive";
+import { planContactRestore, readContactHistory } from "./contact-history";
 import { createSessionStoreClient, SessionKeyValueStore, SessionLease, useSupabaseAuthState } from "./supabase-auth-state";
 import { randomUUID } from "node:crypto";
 import { selectWhatsAppWebVersion } from "./wa-version";
@@ -2037,6 +2038,41 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     }
   };
 
+  // On 21 Dec a blind save renamed contacts already in Ava's address book. This reads WhatsApp's own
+  // contact history and works out each contact's name from before that save. CONTACT_RESTORE_APPLY
+  // decides whether it only reports (counts, no names) or also puts the names back.
+  const CONTACT_RESTORE_VERSION = "2026-12-21-v1";
+  const CONTACT_RESTORE_APPLY = false;
+  const CONTACT_RESTORE_CUTOFF = Date.parse("2026-12-21T21:04:00Z");
+  const contactRestore = async (socket: WASocket): Promise<void> => {
+    if (!sessionStore) return;
+    const doneKey = `contact-restore-${CONTACT_RESTORE_APPLY ? "apply" : "dry"}`;
+    if ((await sessionStore.read(doneKey).catch(() => null)) === CONTACT_RESTORE_VERSION) return;
+    await sessionStore.writeMany([[doneKey, CONTACT_RESTORE_VERSION]]).catch(() => undefined);
+    try {
+      await contactBook.load();
+      const touched = contactBook.all().filter((record) => record.pn && (record.savedAt ?? 0) >= CONTACT_RESTORE_CUTOFF).map((record) => record.pn!);
+      const history = await readContactHistory(socket);
+      const before = history.changes.filter((change) => change.at > 0 && change.at < CONTACT_RESTORE_CUTOFF).length;
+      const plan = planContactRestore(history.changes, touched, CONTACT_RESTORE_CUTOFF, history.snapshotVersion, (name) => /^Is It Real user \d{4}$/.test(name));
+      console.info(`Contact restore ${CONTACT_RESTORE_APPLY ? "run" : "dry run"}: ${touched.length} contacts Ava saved; history has ${history.changes.length} changes (${before} from before the save, snapshot v${history.snapshotVersion ?? "none"}, latest v${history.latestVersion}). Old name found for ${plan.restore.length}, Ava-made placeholder contacts ${plan.remove.length}, real-name new contacts ${plan.keep}, unknown ${plan.unknown}.`);
+      if (!CONTACT_RESTORE_APPLY) return;
+      let restored = 0;
+      let removed = 0;
+      for (const item of plan.restore) {
+        await socket.addOrEditContact(item.jid, item.action).then(() => { restored += 1; }, (error) => console.warn(`A contact name could not be restored: ${describeWaError(error)}`));
+        await delay(1_500);
+      }
+      for (const jid of plan.remove) {
+        await socket.removeContact(jid).then(() => { removed += 1; }, (error) => console.warn(`A placeholder contact could not be removed: ${describeWaError(error)}`));
+        await delay(1_500);
+      }
+      console.info(`Contact restore finished: ${restored} names put back, ${removed} placeholder contacts removed.`);
+    } catch (error) {
+      console.warn(`Contact restore failed: ${describeWaError(error)}`);
+    }
+  };
+
   // Saving numbers, the one-time group intro and the weekly "save my number" ask run on their own
   // timer so a slow, spaced-out batch never delays reminders.
   let contactBusy = false;
@@ -2166,6 +2202,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         clearInterval(contactTimer);
         contactTimer = setInterval(() => { void contactWork(socket); }, 60_000);
         setTimeout(() => { void statusSelfTest(socket); }, 45_000);
+        setTimeout(() => { void contactRestore(socket); }, 75_000);
         if (broadcast) setTimeout(() => { void runBroadcast(socket); }, 30_000);
         // Catch up after Baileys has replayed offline messages, then keep scanning unfinished DMs.
         clearTimeout(initialRecoveryTimer);
