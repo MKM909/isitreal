@@ -35,7 +35,7 @@ const jsonLd = {
   url: `${siteConfig.url}/privacy`,
   name: `Privacy Policy | ${siteConfig.name}`,
   description,
-  dateModified: "2026-12-20",
+  dateModified: "2026-12-21",
   isPartOf: { "@id": `${siteConfig.url}/#website` },
   inLanguage: "en-NG",
 };

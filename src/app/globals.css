@@ -234,7 +234,12 @@ html {
   100% { opacity: 1; transform: none; }
 }
 
+/* Ava's Status: the active story bar fills, then starts again. */
+.status-progress { width: 0; animation: status-progress 5s linear infinite; }
+@keyframes status-progress { to { width: 100%; } }
+
 @media (prefers-reduced-motion: reduce) {
+  .status-progress { animation: none; width: 55%; }
   [style*="dock-pop"] { animation-duration: 1ms !important; animation-delay: 0ms !important; }
 }
 

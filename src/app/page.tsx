@@ -4,6 +4,7 @@ import Image from "next/image";
 import { siteConfig } from "../lib/site-config";
 import HeroPhoneMockup from "../components/HeroPhoneMockup";
 import { AvaFeatures } from "../components/AvaFeatures";
+import { AvaMoreFeatures } from "../components/AvaMoreFeatures";
 import { PlatformDock } from "../components/PlatformDock";
 import { Testimonials } from "../components/Testimonials";
 import { Faq } from "../components/Faq";
@@ -253,6 +254,9 @@ export default function HomePage() {
 
       {/* ── Ava features ── */}
       <AvaFeatures />
+
+      {/* ── More of what Ava does ── */}
+      <AvaMoreFeatures />
 
       {/* ── Where Ava works ── */}
       <PlatformDock />

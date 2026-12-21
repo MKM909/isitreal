@@ -15,6 +15,9 @@ const FEATURES = [
   "Always on: awake 24/7, even when the scam lands at 3 AM.",
   "Family group mode: add Ava to a WhatsApp group; a group admin sends !isitreal on. She stays quiet and only speaks up when someone shares a suspicious or harmful link.",
   "Voice notes: send a voice note and Ava transcribes and checks the claim.",
+  "Scam alerts on Status: when the same scam keeps turning up in what people forward, Ava posts a scam alert card to her WhatsApp Status so everyone who chats with her is warned. Quiet days get a short safety tip.",
+  "Personal assistant: send a photo or document and say \"keep this\"; later ask \"send me my NIN slip\" and Ava sends it back. She also sets reminders (\"remind me every month on the 25th to renew DSTV\") and checks in on plans you mention.",
+  "Messages for you: \"tell David I'll be late\". Ava drafts the message and only sends it after you say yes.",
   "Web portal: screenshot checks, private case history, family alerts and trusted contacts.",
 ];
 

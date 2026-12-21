@@ -3,7 +3,7 @@
  * people read and what agents read never drift apart. Keep it true to the code: when a
  * new processor or data type is added, update this file.
  */
-export const PRIVACY_UPDATED = "20 December 2026";
+export const PRIVACY_UPDATED = "21 December 2026";
 
 export type PrivacySection = { id: string; title: string; paragraphs?: string[]; items?: string[] };
 
@@ -25,6 +25,9 @@ export const PRIVACY_SECTIONS: PrivacySection[] = [
       "What you send Ava: the messages, links, claims, screenshots and voice notes you forward or paste, and Ava's replies.",
       "WhatsApp details: your phone number or WhatsApp ID and display name, so Ava can reply to you and keep your checks together.",
       "Account details, if you use the portal: your email address and a securely hashed password, plus the preferences you set.",
+      "Files you ask Ava to keep: photos and documents you send with “keep this”, with the names you give them.",
+      "Reminders you set and check-ins Ava plans, such as “remind me on the 25th to renew DSTV”, with the time they are due.",
+      "Contacts you ask Ava to message for you: the names and numbers you share, and the message she sends after you confirm it.",
       "Trusted contacts and family alerts you choose to set up, including the names and email addresses or numbers you enter.",
       "Family groups where an admin has turned Ava on: Ava reads new messages to spot suspicious or harmful links. She does not keep a record of the group's conversation. When someone talks to Ava directly in a group, that exchange is saved to their own private history so they can follow up in a private chat.",
       "Basic technical logs (such as request times and errors) kept by our hosting provider to keep the service running and secure.",
@@ -43,7 +46,9 @@ export const PRIVACY_SECTIONS: PrivacySection[] = [
     items: [
       "To investigate what you send and reply with a verdict, sources and next steps.",
       "To remember context from earlier checks so Ava can answer follow-up questions without you repeating yourself.",
-      "To send family alerts and invitations you ask for.",
+      "To keep the files you save, find them again when you ask, and send you reminders and check-ins.",
+      "To post scam alerts and safety tips to Ava's WhatsApp Status. Alerts describe a general trick that several people reported. They never name you, quote your messages or include your number. Everyone who has chatted with Ava can see her Status, the same way your contacts see yours.",
+      "To send family alerts, invitations and messages to contacts that you ask for.",
       "To keep the service secure, prevent abuse and fix problems.",
     ],
     paragraphs: [
@@ -56,12 +61,12 @@ export const PRIVACY_SECTIONS: PrivacySection[] = [
     paragraphs: ["Parts of what you send pass through these providers to make a check work:"],
     items: [
       "WhatsApp (Meta): carries messages between you and Ava.",
-      "Gemini: the AI model that reads your message and writes Ava's answer.",
+      "Google Gemini, with DeepSeek as a backup: the AI models that read your message and write Ava's answer. We use Google's free Gemini API tier, under which Google may use what is sent to improve its products, and human reviewers may read it. This is one more reason never to send Ava passwords, PINs or OTPs.",
       "Groq: turns voice notes into text.",
       "Brave Search: runs the web searches Ava uses to find sources. Search queries are built from your claim, not your identity.",
       "Google Safe Browsing: checks links against known phishing and malware lists.",
       "Supabase: stores accounts, cases and Ava's memory, and handles sign-in.",
-      "Cloudinary: stores screenshots and files you send.",
+      "Cloudinary: stores screenshots, Status cards and the files you ask Ava to keep.",
       "Vercel: hosts this website and its servers.",
     ],
   },
@@ -69,21 +74,22 @@ export const PRIVACY_SECTIONS: PrivacySection[] = [
     id: "international-transfers",
     title: "Where your data goes",
     paragraphs: [
-      "Some of these providers process data outside Nigeria, including in the United States, the European Union and China. We use providers that protect data in transit with encryption and only send them what a check needs.",
+      "Some of these providers process data outside Nigeria, including in the United States, the European Union and China (DeepSeek, when it is used as the backup model). We use providers that protect data in transit with encryption and only send them what a check needs.",
     ],
   },
   {
     id: "retention",
     title: "How long we keep it",
     paragraphs: [
-      "We keep your checks and Ava's memory of them until you delete them, so your history stays useful to you. Portal accounts stay until you ask us to close them. Hosting logs are kept for a short time by the hosting provider and then removed.",
+      "We keep your checks, Ava's memory of them, your saved files and your reminders until you delete them, so they stay useful to you. Portal accounts stay until you ask us to close them. Hosting logs are kept for a short time by the hosting provider and then removed.",
     ],
   },
   {
     id: "your-rights",
     title: "Your control and your rights",
     items: [
-      "Delete everything from WhatsApp: send !forget to Ava. This removes your WhatsApp identity, your cases, Ava's memory of you and files you sent.",
+      "Delete everything from WhatsApp: send !forget to Ava. This removes your WhatsApp identity, your cases, Ava's memory of you, your saved files and reminders, and takes you off her Status audience.",
+      "Delete a single saved file by asking Ava, for example “delete my NIN slip”.",
       "Delete individual cases from the portal at any time.",
       "Ask for a copy of your data, a correction, or for your portal account to be closed, using the contact details below.",
       "Under the Nigeria Data Protection Act 2023 you can also object to processing, withdraw consent, and complain to the Nigeria Data Protection Commission (ndpc.gov.ng).",
