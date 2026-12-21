@@ -44,6 +44,12 @@ test("accepts the full 8,000-character forwarded claim allowance", async () => {
   assert.equal(decision.claimToCheck, claim);
 });
 
+test("keeps a sticker control field out of the WhatsApp reply text", () => {
+  const turn = parseTurnText("ACTION: reply\nCLAIM: none\nREPLY: That one is perfect 😂\nSTICKER:side-eye");
+  assert.equal(turn.reply, "That one is perfect 😂");
+  assert.equal(turn.sticker, "side-eye");
+});
+
 test("prompt gives Ava visual sticker descriptions and use cases, not just broad moods", () => {
   const prompt = buildConversationPrompt({
     facts: [], cases: [], turns: [],

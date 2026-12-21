@@ -22,6 +22,7 @@ import { candidateChatIds, findBroadcast } from "./broadcast";
 import { RateLimiter } from "@/lib/rate-limit";
 import { stickerPreview } from "@/agent/sticker-frames";
 import { postStatusByLid } from "@/whatsapp/status-relay";
+import { StatusAckError } from "@/whatsapp/status-ack";
 import { createSessionStoreClient, SessionKeyValueStore, SessionLease, useSupabaseAuthState } from "./supabase-auth-state";
 import { randomUUID } from "node:crypto";
 import { selectWhatsAppWebVersion } from "./wa-version";
@@ -1920,20 +1921,25 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     const viewers = [...new Set(audience.filter((jid) => /^\d{7,16}@(s\.whatsapp\.net|lid)$/.test(jid)))].slice(0, 500);
     if (viewers.length === 0) { console.info("Status post skipped: no viewers yet."); return; }
     let messageId: string | null = null;
-    const attempt = async (content: AnyMessageContent, label: string): Promise<boolean> => {
+    const attempt = async (content: AnyMessageContent, label: string): Promise<"posted" | "rejected" | "unknown"> => {
       try {
         const sent = await postStatusByLid(socket, content, viewers);
         messageId = sent.id;
         console.info(`Posted a ${post.kind === "alert" ? "scam alert" : "safety tip"} (${label}) to WhatsApp Status for ${sent.viewers} people (${sent.devices} devices).`);
-        return true;
+        return "posted";
       } catch (error) {
         console.warn(`WhatsApp Status post (${label}) failed: ${describeWaError(error)}`);
-        return false;
+        return error instanceof StatusAckError && error.outcome === "unknown" ? "unknown" : "rejected";
       }
     };
-    const ok = await attempt({ image: Buffer.from(post.imageBase64, "base64"), caption: post.caption }, "photo")
-      // If the photo is refused, a text Status still gets the tip out.
-      || await attempt({ text: post.caption.slice(0, 650), backgroundColor: "#0B3D2E", font: 1 } as AnyMessageContent, "text");
+    const photo = await attempt({ image: Buffer.from(post.imageBase64, "base64"), caption: post.caption }, "photo");
+    // If WhatsApp explicitly refuses the photo, a text Status still gets the tip out. A missing
+    // acknowledgement is unknown; retrying then could create a duplicate if WhatsApp accepted it.
+    const result = photo === "posted" ? "posted"
+      : photo === "unknown" ? "unknown"
+        : await attempt({ text: post.caption.slice(0, 650), backgroundColor: "#0B3D2E", font: 1 } as AnyMessageContent, "text");
+    const ok = result === "posted";
+    if (result === "unknown") console.warn("WhatsApp did not confirm the Status post; it will not be recorded as posted or retried immediately.");
     await callServiceApi(apiUrl, apiToken, "/api/whatsapp/status/posted", { id: post.id, messageId, ok }).catch(() => undefined);
   };
 

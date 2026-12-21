@@ -1,12 +1,15 @@
 import { encodeSignedDeviceIdentity, encodeWAMessage, generateMessageIDV2, generateWAMessage, jidDecode, jidEncode, USyncQuery, USyncUser, type AnyMessageContent, type BinaryNode, type WASocket } from "@whiskeysockets/baileys";
 
+import { createStatusAckWaiter, StatusAckError } from "./status-ack";
+
 const STATUS = "status@broadcast";
 
 /**
  * Posts to WhatsApp Status addressed by LID, the private ids WhatsApp now uses for people.
  * Baileys 6.7 only sends Status with phone-number ids, and WhatsApp refuses to hand out
  * encryption keys for those ("bad-request"), so the post never went out.
- * Returns the message id and how many viewer devices it was encrypted for.
+ * Waits for WhatsApp's server acknowledgement before reporting success. Returns the message id and
+ * how many viewer devices it was encrypted for.
  */
 export async function postStatusByLid(socket: WASocket, content: AnyMessageContent, viewerJids: string[]): Promise<{ id: string; devices: number; viewers: number }> {
   const me = socket.authState.creds.me;
@@ -70,6 +73,14 @@ export async function postStatusByLid(socket: WASocket, content: AnyMessageConte
       ...(shouldIncludeDeviceIdentity ? [{ tag: "device-identity", attrs: {}, content: encodeSignedDeviceIdentity(socket.authState.creds.account!, true) }] : []),
     ],
   };
-  await socket.sendNode(stanza);
+  const acknowledgement = createStatusAckWaiter(socket.ws, id);
+  try {
+    await socket.sendNode(stanza);
+    await acknowledgement.promise;
+  } catch (error) {
+    acknowledgement.cancel();
+    if (error instanceof StatusAckError) throw error;
+    throw new StatusAckError("unknown", "The Status message was sent but not confirmed by WhatsApp.");
+  }
   return { id, devices: ready.length, viewers: lids.size - 1 };
 }

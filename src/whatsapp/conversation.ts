@@ -466,15 +466,16 @@ function quickReplyDecision(reply: string, reported: ConversationDecision["repor
 export function parseTurnText(text: string): { action: string; reply: string; claimToCheck: string; remember: string[]; reported: string; followUp: ReturnType<typeof parseFollowUp>; sticker: string; react: string; remind: string } {
   const field = (label: string) => text.match(new RegExp(`^\\s*\\**${label}\\**\\s*:\\s*(.*)$`, "im"))?.[1]?.trim() ?? "";
   const replyMatch = text.match(/^\s*\**REPLY\**\s*:\s*([\s\S]*)$/im);
+  const reply = replyMatch?.[1] ?? (/^\s*ACTION\s*:/im.test(text) ? "" : text);
+  const replyEnd = reply.search(/^\s*\**(?:ACTION|CLAIM|REMEMBER|REPORTED|FOLLOWUP|STICKER|REACT|REMIND)\**\s*:/im);
   const none = (value: string) => (/^(none|n\/a|-)?\.?$/i.test(value.trim()) ? "" : value.trim());
   const actionField = field("ACTION").toLowerCase();
   const action = /^ignore\b/.test(actionField) ? "ignore" : actionField.includes("investigate") ? "investigate" : actionField.includes("search") ? "search"
     : actionField.includes("rename") ? "rename_file" : actionField.includes("delete") ? "delete_file" : actionField.includes("message_contact") || actionField.includes("contact") ? "message_contact"
     : actionField.includes("save") ? "save_file" : actionField.includes("get_file") || actionField.includes("get file") ? "get_file" : "reply";
-  const reply = replyMatch ? replyMatch[1]!.trim() : (/^\s*ACTION\s*:/im.test(text) ? "" : text.trim());
   return {
     action,
-    reply: action === "reply" ? reply : "",
+    reply: action === "reply" ? (replyEnd < 0 ? reply : reply.slice(0, replyEnd)).trim() : "",
     claimToCheck: none(field("CLAIM")),
     remember: none(field("REMEMBER")).split("|").map((fact) => fact.trim()).filter(Boolean).slice(0, 5),
     reported: ["clicked_link", "entered_personal_info", "shared_code", "paid_money"].find((value) => field("REPORTED").toLowerCase().includes(value)) ?? "none",
