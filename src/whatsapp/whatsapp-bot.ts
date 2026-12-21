@@ -2092,6 +2092,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   let addressBookAt = 0;
   let lastOutreachAt = 0;
   let backfilledAudience = false;
+  let learnedDmNames = false;
   const contactWork = async (socket: WASocket): Promise<void> => {
     if (contactBusy || stopping || status.state !== "connected") return;
     contactBusy = true;
@@ -2103,6 +2104,23 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           backfilledAudience = true;
           for (const person of known.people) contactBook.noteKnown(person.jid, person.lastSeenAt);
         }
+      }
+      // Names for people known only by number: the WhatsApp display name on their recent DMs.
+      if (!learnedDmNames && sessionStore) {
+        learnedDmNames = true;
+        let learned = 0;
+        const keys = await sessionStore.keysWithPrefix("dm-activity-").catch(() => [] as string[]);
+        for (let index = 0; index < keys.length; index += 100) {
+          const values = await sessionStore.readMany(keys.slice(index, index + 100)).catch(() => new Map<string, unknown>());
+          for (const value of values.values()) {
+            const messages = (value as { messages?: Array<{ direction?: string; message?: WAMessage }> } | null)?.messages ?? [];
+            const latest = [...messages].reverse().find((item) => item.direction === "inbound" && item.message?.pushName && item.message.key);
+            if (!latest?.message) continue;
+            const ids = personIds(latest.message.key as Parameters<typeof personIds>[0]);
+            if (contactBook.learnName(ids, latest.message.pushName ?? undefined)) learned += 1;
+          }
+        }
+        if (learned) console.info(`Learned the WhatsApp names of ${learned} people from their recent messages.`);
       }
       const now = Date.now();
       // Never save blind: refresh the address book first, and never touch a contact that is already there.

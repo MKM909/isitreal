@@ -180,6 +180,15 @@ export class ContactBook {
     if (record) record.lastDmAt = lastSeenAt;
   }
 
+  /** Fills in the WhatsApp display name of someone already in the book who has none yet. */
+  learnName(ids: string[], name: string | undefined): boolean {
+    const record = ids.map((id) => this.find(id)).find(Boolean);
+    const clean = name?.trim().slice(0, 60);
+    if (!record || record.name || !clean || clean === "Someone") return false;
+    this.upsert(ids, clean, record.firstSeenAt);
+    return true;
+  }
+
   markViewedStatus(id: string, now = Date.now()): boolean {
     const record = this.find(id);
     if (!record || record.viewedStatusAt !== undefined) return false;

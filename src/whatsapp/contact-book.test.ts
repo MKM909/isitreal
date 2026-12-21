@@ -120,3 +120,15 @@ test("never saves over a contact already in her address book, or without a real 
   book.noteKnown("666@s.whatsapp.net", 0);
   assert.equal(needsSaving(book.find("666@s.whatsapp.net")!, none, 0), false);
 });
+
+test("a backfilled person gets their WhatsApp name from an old message, and can then be saved", () => {
+  const book = new ContactBook();
+  book.noteKnown(PN, 0);
+  assert.equal(book.learnName([LID, PN], "Funke Adeyemi"), true);
+  const record = book.find(LID)!;
+  assert.equal(record.name, "Funke Adeyemi");
+  assert.equal(needsSaving(record, none, 0), true);
+  // A name she already knows isn't replaced, and strangers aren't added.
+  assert.equal(book.learnName([PN], "Someone Else"), false);
+  assert.equal(book.learnName(["777@s.whatsapp.net"], "Stranger"), false);
+});
