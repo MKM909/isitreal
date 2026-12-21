@@ -23,9 +23,9 @@ import { RateLimiter } from "@/lib/rate-limit";
 import { stickerPreview } from "@/agent/sticker-frames";
 import { postStatusByLid } from "@/whatsapp/status-relay";
 import { createStatusAckWaiter, StatusAckError } from "@/whatsapp/status-ack";
-import { avaVcard, bareUser, ContactBook, dueForIntro, dueForNudge, introMessage, needsSaving, nudgeMessage, savedContactName, type ContactRecord } from "./contact-book";
+import { avaVcard, bareUser, ContactBook, dueForIntro, dueForNudge, introMessage, needsSaving, nudgeMessage, type ContactRecord } from "./contact-book";
 import { isQuietHours } from "./proactive";
-import { planContactRestore, readContactHistory } from "./contact-history";
+import { currentContacts, planContactRestore, readContactHistory } from "./contact-history";
 import { createSessionStoreClient, SessionKeyValueStore, SessionLease, useSupabaseAuthState } from "./supabase-auth-state";
 import { randomUUID } from "node:crypto";
 import { selectWhatsAppWebVersion } from "./wa-version";
@@ -2042,12 +2042,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   // contact history and works out each contact's name from before that save. CONTACT_RESTORE_APPLY
   // decides whether it only reports (counts, no names) or also puts the names back.
   const CONTACT_RESTORE_VERSION = "2026-12-21-v1";
-  const CONTACT_RESTORE_APPLY = false;
+  const CONTACT_RESTORE_APPLY = true;
   const CONTACT_RESTORE_CUTOFF = Date.parse("2026-12-21T21:04:00Z");
   const contactRestore = async (socket: WASocket): Promise<void> => {
     if (!sessionStore) return;
     const doneKey = `contact-restore-${CONTACT_RESTORE_APPLY ? "apply" : "dry"}`;
-    if ((await sessionStore.read(doneKey).catch(() => null)) === CONTACT_RESTORE_VERSION) return;
+    if ((await sessionStore.read(doneKey).catch(() => null)) === CONTACT_RESTORE_VERSION) { contactRestoreDone = true; return; }
     await sessionStore.writeMany([[doneKey, CONTACT_RESTORE_VERSION]]).catch(() => undefined);
     try {
       await contactBook.load();
@@ -2064,20 +2064,32 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         await delay(1_500);
       }
       for (const jid of plan.remove) {
-        await socket.removeContact(jid).then(() => { removed += 1; }, (error) => console.warn(`A placeholder contact could not be removed: ${describeWaError(error)}`));
+        await socket.removeContact(jid).then(() => {
+          removed += 1;
+          // They can be saved again later, properly, under their own name.
+          const record = contactBook.find(jid);
+          if (record) contactBook.update(record, { savedAt: undefined, savedName: undefined });
+        }, (error) => console.warn(`A placeholder contact could not be removed: ${describeWaError(error)}`));
         await delay(1_500);
       }
+      await contactBook.flush().catch(() => undefined);
       console.info(`Contact restore finished: ${restored} names put back, ${removed} placeholder contacts removed.`);
     } catch (error) {
       console.warn(`Contact restore failed: ${describeWaError(error)}`);
+    } finally {
+      contactRestoreDone = true;
+      addressBookAt = 0;
     }
   };
 
   // Saving numbers, the one-time group intro and the weekly "save my number" ask run on their own
   // timer so a slow, spaced-out batch never delays reminders.
   let contactBusy = false;
-  // Off until saving checks the existing address book first: a blind save renamed contacts already on her phone.
-  let contactSavingBroken = true;
+  let contactSavingBroken = false;
+  let contactRestoreDone = false;
+  // Who is already in Ava's address book (phone or LID digits), from WhatsApp's own contact sync.
+  let addressBook: Set<string> | null = null;
+  let addressBookAt = 0;
   let lastOutreachAt = 0;
   let backfilledAudience = false;
   const contactWork = async (socket: WASocket): Promise<void> => {
@@ -2093,12 +2105,25 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         }
       }
       const now = Date.now();
-      if (!contactSavingBroken) {
-        for (const record of contactBook.all().filter((item) => needsSaving(item, now)).slice(0, 5)) {
-          const name = savedContactName(record);
+      // Never save blind: refresh the address book first, and never touch a contact that is already there.
+      if (!contactSavingBroken && contactRestoreDone && now - addressBookAt > 6 * 60 * 60_000) {
+        try {
+          addressBook = currentContacts((await readContactHistory(socket)).changes);
+          addressBookAt = now;
+        } catch (error) {
+          addressBook = null;
+          console.warn(`Could not read Ava's address book: ${describeWaError(error)}`);
+        }
+      }
+      const book = addressBook;
+      if (!contactSavingBroken && book) {
+        const inBook = (pn: string) => book.has(bareUser(pn));
+        for (const record of contactBook.all().filter((item) => needsSaving(item, inBook, now)).slice(0, 5)) {
+          const name = record.name!;
           try {
             await socket.addOrEditContact(record.pn!, { fullName: name, firstName: name.split(" ")[0], saveOnPrimaryAddressbook: true, pnJid: record.pn, ...(record.lid ? { lidJid: record.lid } : {}) });
             contactBook.update(record, { savedAt: Date.now(), savedName: name, saveFailedAt: undefined });
+            book.add(bareUser(record.pn!));
             console.info("Saved a contact to Ava's address book.");
           } catch (error) {
             contactBook.update(record, { saveFailedAt: Date.now() });

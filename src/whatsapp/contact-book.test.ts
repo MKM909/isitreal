@@ -6,6 +6,7 @@ import { avaVcard, ContactBook, dueForIntro, dueForNudge, introMessage, MAX_NUDG
 const DAY = 86_400_000;
 const PN = "2348012345678@s.whatsapp.net";
 const LID = "98765@lid";
+const none = () => false;
 
 function memoryStore(): ContactBookStore & { data: Map<string, unknown> } {
   const data = new Map<string, unknown>();
@@ -22,18 +23,18 @@ test("someone who DMs her is saved by phone number with their name", () => {
   const record = book.noteDm([PN, LID], "Chioma Obi", 0)!;
   assert.equal(record.pn, PN);
   assert.equal(record.lid, LID);
-  assert.equal(needsSaving(record, 0), true);
+  assert.equal(needsSaving(record, none, 0), true);
   book.update(record, { savedAt: 1, savedName: "Chioma Obi" });
-  assert.equal(needsSaving(record, 2), false);
-  // A new display name updates the saved contact.
+  assert.equal(needsSaving(record, none, 2), false);
+  // A new display name never renames a contact she already saved.
   book.noteDm([LID], "Chioma O.", 3);
-  assert.equal(needsSaving(record, 3), true);
+  assert.equal(needsSaving(record, none, 3), false);
 });
 
 test("a LID-only sender is not saved until their phone number is known, then merged", () => {
   const book = new ContactBook();
   const first = book.noteDm([LID], "Tunde", 0)!;
-  assert.equal(needsSaving(first, 0), false);
+  assert.equal(needsSaving(first, none, 0), false);
   const merged = book.noteDm([PN, LID], "Tunde", 1)!;
   assert.equal(merged.key, "2348012345678");
   assert.equal(book.all().length, 1);
@@ -44,10 +45,10 @@ test("a group member is saved and introduced only after vibing with her (3 direc
   const book = new ContactBook();
   let record = book.noteGroupTalk([PN], "Bola", "g@g.us", 0)!;
   book.noteGroupTalk([PN], "Bola", "g@g.us", 1_000);
-  assert.equal(needsSaving(record, 1_000), false);
+  assert.equal(needsSaving(record, none, 1_000), false);
   assert.equal(dueForIntro(record, 1_000), false);
   record = book.noteGroupTalk([PN], "Bola", "g@g.us", 2_000)!;
-  assert.equal(needsSaving(record, 2_000), true);
+  assert.equal(needsSaving(record, none, 2_000), true);
   assert.equal(dueForIntro(record, 2_000), true);
   book.update(record, { introAt: 2_000 });
   assert.equal(dueForIntro(record, 3_000), false);
@@ -105,7 +106,17 @@ test("the book survives a restart, and a re-keyed record leaves no duplicate", a
 });
 
 test("messages are friendly and the vCard carries her WhatsApp number", () => {
-  assert.match(nudgeMessage("Chioma Obi"), /^Hi Chioma!/);
+  assert.match(nudgeMessage("Chioma Obi"), /^Hey Chioma 😊 Did you get a chance to save my number yet\?/);
   assert.match(introMessage("Bola", "Lekki Moms"), /It's Ava from Lekki Moms/);
   assert.match(avaVcard("2349000000000"), /waid=2349000000000:\+2349000000000/);
+});
+
+test("never saves over a contact already in her address book, or without a real name", () => {
+  const book = new ContactBook();
+  const known = book.noteDm([PN], "Chioma", 0)!;
+  assert.equal(needsSaving(known, (pn) => pn === PN, 0), false);
+  const nameless = book.noteDm(["555@s.whatsapp.net"], undefined, 0)!;
+  assert.equal(needsSaving(nameless, none, 0), false);
+  book.noteKnown("666@s.whatsapp.net", 0);
+  assert.equal(needsSaving(book.find("666@s.whatsapp.net")!, none, 0), false);
 });

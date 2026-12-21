@@ -110,3 +110,14 @@ export function planContactRestore(changes: ContactChange[], touched: string[], 
   }
   return plan;
 }
+
+/** Users (phone or LID digits) who are in the address book now, by their latest change. */
+export function currentContacts(changes: ContactChange[]): Set<string> {
+  const latest = new Map<string, ContactChange>();
+  for (const change of changes) {
+    const user = bare(change.jid);
+    const seen = latest.get(user);
+    if (!seen || change.version > seen.version || (change.version === seen.version && change.at >= seen.at)) latest.set(user, change);
+  }
+  return new Set([...latest].filter(([, change]) => !change.removed).map(([user]) => user));
+}

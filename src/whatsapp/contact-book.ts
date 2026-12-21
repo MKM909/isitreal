@@ -53,14 +53,16 @@ export function vibesWithAva(record: ContactRecord, now = Date.now()): boolean {
   return record.groupTalks.filter((at) => now - at <= VIBE_WINDOW_MS).length >= VIBE_TALKS;
 }
 
-/** Her number is saved for people who DM her, and for people who clearly vibe with her in a group. */
-export function needsSaving(record: ContactRecord, now = Date.now()): boolean {
-  if (!record.pn) return false;
+/**
+ * A number is saved for people who DM her, and for people who clearly vibe with her in a group, but
+ * only once, only under their own WhatsApp name, and never over a contact already in her address
+ * book (whatever it's called there is the owner's choice).
+ */
+export function needsSaving(record: ContactRecord, inAddressBook: (pn: string) => boolean, now = Date.now()): boolean {
+  if (!record.pn || !record.name) return false;
+  if (record.savedAt !== undefined || inAddressBook(record.pn)) return false;
   if (record.lastDmAt === undefined && !vibesWithAva(record, now)) return false;
-  if (record.saveFailedAt !== undefined && now - record.saveFailedAt < RETRY_SAVE_AFTER_MS) return false;
-  if (record.savedAt === undefined) return true;
-  // A real name arrived after she saved a placeholder: update the contact once.
-  return Boolean(record.name && record.savedName !== record.name);
+  return record.saveFailedAt === undefined || now - record.saveFailedAt >= RETRY_SAVE_AFTER_MS;
 }
 
 /** One private hello, ever, to someone who vibed with her in a group but has never DMed her. */
@@ -79,13 +81,9 @@ export function dueForNudge(record: ContactRecord, now = Date.now()): boolean {
   return now - lastAsk >= NUDGE_EVERY_MS;
 }
 
-export function savedContactName(record: ContactRecord): string {
-  return record.name || `Is It Real user ${record.key.slice(-4)}`;
-}
-
 export function nudgeMessage(name: string | undefined): string {
-  const hi = name ? `Hi ${name.split(" ")[0]}!` : "Hi!";
-  return `${hi} Quick one 🙏 If you haven't yet, save my number (contact card below) so my Status shows up for you. I post the latest scams going round there, so you can spot them before they get to you.\n\nIf you've already saved me, ignore this 😊`;
+  const hi = name ? `Hey ${name.split(" ")[0]} 😊` : "Hey 😊";
+  return `${hi} Did you get a chance to save my number yet? Once you do, you'll see my Status, where I share the latest scams going round so you can spot them early.\n\nMy contact card is below if that helps. And if you've already saved it, thank you! 🙏`;
 }
 
 export function introMessage(name: string | undefined, groupName: string | undefined): string {

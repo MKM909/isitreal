@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { planContactRestore, type ContactChange } from "./contact-history";
+import { currentContacts, planContactRestore, type ContactChange } from "./contact-history";
 
 const CUT = 1_000;
 const placeholder = (name: string) => /^Is It Real user \d{4}$/.test(name);
@@ -33,4 +33,9 @@ test("a LID-indexed earlier entry still matches the phone-number contact by user
   const changes = [change("5@s.whatsapp.net", 100, 3, "Uncle Tayo"), change("5@s.whatsapp.net", 1_200, 8, "Tayo")];
   const plan = planContactRestore(changes, ["5@s.whatsapp.net"], CUT, 3, placeholder);
   assert.deepEqual(plan.restore.map((item) => item.action.fullName), ["Uncle Tayo"]);
+});
+
+test("the current address book follows each contact's latest change", () => {
+  const book = currentContacts([change("1@s.whatsapp.net", 1, 1, "A"), change("2@s.whatsapp.net", 1, 1, "B"), change("2@s.whatsapp.net", 2, 2)]);
+  assert.deepEqual([...book], ["1"]);
 });
