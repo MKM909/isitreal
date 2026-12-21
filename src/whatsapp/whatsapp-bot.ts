@@ -2040,7 +2040,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   // Saving numbers, the one-time group intro and the weekly "save my number" ask run on their own
   // timer so a slow, spaced-out batch never delays reminders.
   let contactBusy = false;
-  let contactSavingBroken = false;
+  // Off until saving checks the existing address book first: a blind save renamed contacts already on her phone.
+  let contactSavingBroken = true;
   let lastOutreachAt = 0;
   let backfilledAudience = false;
   const contactWork = async (socket: WASocket): Promise<void> => {
