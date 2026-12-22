@@ -16,7 +16,8 @@ export type ModelPurpose =
   | "case_follow_up"
   | "product_question"
   | "whatsapp_chat"
-  | "whatsapp_result";
+  | "whatsapp_result"
+  | "whatsapp_one_off";
 
 export interface ModelJsonRequest {
   purpose: ModelPurpose;

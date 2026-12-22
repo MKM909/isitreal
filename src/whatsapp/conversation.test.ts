@@ -325,3 +325,20 @@ test("the group thread is stripped, so rules and link checks see only what this 
   assert.equal(onlyOwnSite("is isitreal.cv the same as isitreal-ng.com?"), false);
   assert.equal(onlyOwnSite("hello"), false);
 });
+
+test("a one-off message is written by the model from a brief, with the chat as background", async () => {
+  const { composeOneOffMessage } = await import("./conversation");
+  let seen = "";
+  let calls = 0;
+  const model = { generateJson: async () => ({}), generateText: async (request: { systemPrompt: string; userPrompt: string }) => {
+    calls += 1;
+    if (calls === 1) throw new Error("DeepSeek returned an incomplete reply.");
+    seen = request.userPrompt;
+    return "\"Sorry about earlier, everyone. I flagged my own site and repeated myself. That's fixed now.\"";
+  } };
+  const text = await composeOneOffMessage(model as never, { turns: [{ role: "assistant", text: "Call your bank…", at: "" }] }, "Apologise for flagging your own site and repeating yourself.", { group: true });
+  assert.equal(text, "Sorry about earlier, everyone. I flagged my own site and repeated myself. That's fixed now.");
+  assert.match(seen, /Brief:\nApologise/);
+  assert.match(seen, /You: Call your bank/);
+  assert.equal(calls, 2, "retries once after an incomplete reply");
+});

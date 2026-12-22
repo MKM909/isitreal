@@ -2209,6 +2209,46 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   let lastOutreachAt = 0;
   let backfilledAudience = false;
   let learnedDmNames = false;
+  // One-off messages queued by the team (e.g. an apology after a fix), in the session store under
+  // "outbox-once". Each entry names the memory owner of its one chat; the server resolves that to a
+  // chat the bot can see and has Ava's model write the text. An entry is taken off the queue before
+  // sending, so it goes out at most once.
+  let outboxBusy = false;
+  const sendOutbox = async (socket: WASocket): Promise<void> => {
+    if (!sessionStore || outboxBusy || isQuietHours()) return;
+    outboxBusy = true;
+    try {
+      const queue = await sessionStore.read("outbox-once").catch(() => null) as Array<{ id: string; ownerUserId: string; brief: string; createdAt: string; groupOnly?: boolean; attempts?: number }> | null;
+      if (!Array.isArray(queue) || !queue.length) return;
+      const [entry, ...rest] = queue;
+      await sessionStore.writeMany([["outbox-once", rest.length ? rest : null]]);
+      if (!entry?.ownerUserId || !entry.brief || Date.now() - Date.parse(entry.createdAt) > 24 * 60 * 60_000) {
+        console.warn("Dropped an expired or malformed one-off message.");
+        return;
+      }
+      const chats = Object.keys(await socket.groupFetchAllParticipating().catch(() => ({})));
+      if (!entry.groupOnly) chats.push(...(await sessionStore.keysWithPrefix("session-").catch(() => [] as string[])).map((key) => key.slice("session-".length)).filter((id) => id.includes("@")));
+      let composed: { jid: string; text: string };
+      try {
+        composed = await callServiceApi<{ jid: string; text: string }>(apiUrl, apiToken, "/api/whatsapp/outbox", { ownerUserId: entry.ownerUserId, brief: entry.brief, jids: [...new Set(chats)].slice(0, 5_000) }, 90_000);
+      } catch (error) {
+        // Nothing was sent: put it back for another try, at most three in all.
+        const attempts = (entry.attempts ?? 0) + 1;
+        if (attempts < 3) await sessionStore.writeMany([["outbox-once", [...rest, { ...entry, attempts }]]]);
+        console.warn(`A one-off message could not be prepared (attempt ${attempts}): ${error instanceof Error ? error.message.slice(0, 120) : "unknown error"}`);
+        return;
+      }
+      if (entry.groupOnly && !isGroupJid(composed.jid)) { console.warn("A group-only one-off message resolved to a private chat; not sent."); return; }
+      await sendText(socket, composed.jid, composed.text);
+      await sessionStore.writeMany([[`outbox-sent-${entry.id}`, { at: new Date().toISOString(), group: isGroupJid(composed.jid), text: composed.text }]]);
+      console.info(`Sent a one-off message (${entry.id}) to the ${isGroupJid(composed.jid) ? "group" : "chat"} it was queued for.`);
+    } catch (error) {
+      console.warn(`One-off message failed: ${error instanceof Error ? error.message.slice(0, 120) : "unknown error"}`);
+    } finally {
+      outboxBusy = false;
+    }
+  };
+
   const contactWork = async (socket: WASocket): Promise<void> => {
     if (contactBusy || stopping || status.state !== "connected") return;
     contactBusy = true;
@@ -2361,7 +2401,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         clearInterval(proactiveTimer);
         proactiveTimer = setInterval(() => { void proactiveTick(socket).catch(() => undefined); }, 60_000);
         clearInterval(contactTimer);
-        contactTimer = setInterval(() => { void contactWork(socket); }, 60_000);
+        contactTimer = setInterval(() => { void contactWork(socket); void sendOutbox(socket); }, 60_000);
         setTimeout(() => { void statusSelfTest(socket); }, 45_000);
         setTimeout(() => { void contactRestore(socket); }, 75_000);
         if (broadcast) setTimeout(() => { void runBroadcast(socket); }, 30_000);
