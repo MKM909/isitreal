@@ -5,6 +5,7 @@ import ipaddr from "ipaddr.js";
 import { getDomain } from "tldts";
 
 import { findElements, getAttribute, getText, parseHtml } from "./html";
+import { findInjectionAttempt, HIDDEN_INJECTION_INDICATOR, removeInjectionAttempts, VISIBLE_INJECTION_INDICATOR } from "./prompt-injection";
 
 export interface PinnedAddress {
   address: string;
@@ -115,6 +116,10 @@ export class SafeWebFetcher {
         indicators.push(...extracted.indicators);
       } else if (contentType.startsWith("text/") || contentType.includes("application/json")) {
         text = rawBody.replace(/\s+/g, " ").trim().slice(0, 20_000);
+        if (findInjectionAttempt(text)) {
+          indicators.push(VISIBLE_INJECTION_INDICATOR);
+          text = removeInjectionAttempts(text);
+        }
       } else {
         indicators.push("The destination returned a file type this text-only check could not inspect.");
       }
@@ -311,7 +316,14 @@ function extractHtmlEvidence(html: string): { title: string; text: string; indic
     .map((anchor) => ({ href: getAttribute(anchor, "href") ?? "", text: getText(anchor, NON_CONTENT_TAGS).replace(/\s+/g, " ").trim().slice(0, 80) }))
     .filter((link) => link.href && !/^(#|javascript:|mailto:|tel:)/i.test(link.href))
     .slice(0, 300);
-  return { title, text: readableText.slice(0, 20_000), indicators, links };
+  // Instructions planted for AI checkers: hidden ones show intent; visible ones are cut out so the
+  // model never reads them as instructions. Either is reported as a warning sign.
+  const visibleAttempt = findInjectionAttempt(`${title} ${readableText}`);
+  const anywhereAttempt = visibleAttempt ?? findInjectionAttempt(markupText(html));
+  if (anywhereAttempt) indicators.push(visibleAttempt ? VISIBLE_INJECTION_INDICATOR : HIDDEN_INJECTION_INDICATOR);
+  const cleanText = visibleAttempt ? removeInjectionAttempts(readableText) : readableText;
+  const cleanTitle = findInjectionAttempt(title) ? "" : title;
+  return { title: cleanTitle, text: cleanText.slice(0, 20_000), indicators, links };
 }
 
 function pageRequestsSensitiveData(visibleText: string, formMarkers: string[]): boolean {
@@ -377,4 +389,16 @@ export function pickTrustPages(page: Pick<FetchedPage, "links" | "url">, limit =
     .filter((link) => POLICY_LINK.test(`${link.text} ${new URL(link.url).pathname}`) && !/\.(pdf|zip|png|jpe?g|webp|svg|txt|xml)$/i.test(new URL(link.url).pathname))
     .map((link) => link.url)
     .slice(0, limit);
+}
+
+/** All text in the markup, hidden parts, comments and meta/alt/title attributes included (scripts and styles aside). */
+function markupText(html: string): string {
+  return html.slice(0, 1_000_000)
+    .replace(/<script\b(?![^>]*application\/ld\+json)[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, " ")
+    .replace(/<!--|-->/g, " ")
+    .replace(/\b(?:content|alt|title|aria-label|data-[\w-]+)\s*=\s*"([^"]*)"/gi, " $1 ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;|&#160;/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, "\"").replace(/&#39;|&apos;/g, "'")
+    .replace(/\s+/g, " ");
 }

@@ -143,7 +143,7 @@ export function collectHttpUrls(text: string): string[] {
 export function formatInvestigationReply(result: {
   summary: string;
   claims: Array<{ claim: string; finding: string; explanation: string; confidence: { level: string; score?: number } }>;
-  links: Array<{ url: string; risk: string; summary: string; destinationStatus?: number; officialOrganization?: string; rootDomain?: string; parentSiteReferencesLink?: boolean; sitePage?: { title: string; opening: string } }>;
+  links: Array<{ url: string; risk: string; summary: string; destinationStatus?: number; officialOrganization?: string; rootDomain?: string; parentSiteReferencesLink?: boolean; sitePage?: { title: string; opening: string; llmsTxt?: string } }>;
   sources: Array<{ title?: string; domain?: string; url: string }>;
   advice: string[];
   limitations: string[];

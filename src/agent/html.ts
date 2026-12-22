@@ -31,6 +31,7 @@ export function getText(root: HtmlNode, excludedTags: ReadonlySet<string> = new 
   if (isElement(root)) {
     if (excludedTags.has(root.tagName)) return "";
     if (getAttribute(root, "aria-hidden")?.toLowerCase() === "true" || getAttribute(root, "hidden") !== undefined) return "";
+    if (isHiddenByMarkup(root)) return "";
     if (root.tagName === "template") return "";
   }
   return "childNodes" in root ? root.childNodes.map((child) => getText(child, excludedTags)).join(" ") : "";
@@ -38,4 +39,16 @@ export function getText(root: HtmlNode, excludedTags: ReadonlySet<string> = new 
 
 function isElement(node: HtmlNode): node is HtmlElement {
   return "tagName" in node;
+}
+
+/**
+ * Text a visitor can't see: inline display:none, zero size, invisible or pushed off-screen, and
+ * screen-reader-only classes. (A plain "hidden" class is left alone: Tailwind sites use
+ * "hidden md:block" for content that shows on bigger screens.)
+ */
+function isHiddenByMarkup(element: HtmlElement): boolean {
+  const style = (getAttribute(element, "style") ?? "").toLowerCase().replace(/\s+/g, "");
+  if (style && /display:none|visibility:hidden|opacity:0(?:[;!]|$)|font-size:0(?:px|em|rem|%)?(?:[;!]|$)|(?:^|;)(?:width|height):0(?:px)?;.*overflow:hidden|(?:left|top|text-indent):-\d{3,}/.test(style)) return true;
+  const classes = ` ${(getAttribute(element, "class") ?? "").toLowerCase()} `;
+  return / (?:sr-only|visually-hidden|screen-reader-text|screen-reader-only) /.test(classes);
 }
