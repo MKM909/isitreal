@@ -44,6 +44,8 @@ function contentText(content: Record<string, unknown>): string {
   return `[${Object.keys(content).join(",")}]`;
 }
 
+const refuseFirstContact = new Set<string>();
+const lidFor = new Map<string, string>();
 function fakeSocket(): { socket: WASocket; ev: EventEmitter } {
   const ev = new EventEmitter();
   ev.setMaxListeners(100);
@@ -56,6 +58,11 @@ function fakeSocket(): { socket: WASocket; ev: EventEmitter } {
     authState: { creds: { me: { id: `${BOT_PN}:7@s.whatsapp.net`, lid: `${BOT_LID}:7@lid` } }, keys: { get: async () => ({}), set: async () => undefined } },
     sendMessage: async (jid: string, content: Record<string, unknown>) => {
       const text = contentText(content);
+      // A person WhatsApp refuses to set up encryption with on their phone-number id (as it does live).
+      if (refuseFirstContact.has(jid)) {
+        console.log(`${stamp()}  ${label(jid).padEnd(10)} ✗ WhatsApp refused (bad-request) on this id`);
+        throw Object.assign(new Error("bad-request"), { data: { tag: "error", attrs: { code: "400", text: "bad-request" } } });
+      }
       const kind = content.react ? "react" : "out";
       events.push({ at: Date.now(), jid, kind, text });
       console.log(`${stamp()}  ${label(jid).padEnd(10)} ⬅ Ava: ${text.replace(/\n/g, " ⏎ ").slice(0, 220)}`);
@@ -67,6 +74,9 @@ function fakeSocket(): { socket: WASocket; ev: EventEmitter } {
     },
     groupMetadata: async (jid: string) => ({ id: jid, subject: names.get(jid) ?? "Test group", participants: [] }),
     groupFetchAllParticipating: async () => ({}),
+    onWhatsApp: async (jid: string) => [{ exists: true, jid, lid: lidFor.get(jid) }],
+    getUSyncDevices: async () => [{ user: "2340000000023", device: 0 }, { user: BOT_PN, device: 7 }],
+    assertSessions: async (jids: string[]) => { if (jids.some((jid) => refuseFirstContact.has(jid))) throw new Error("bad-request"); return true; },
     readMessages: async () => undefined,
     end: () => undefined,
   };
@@ -223,6 +233,28 @@ const scenarios: Scenario[] = [
     },
   },
   {
+    // Replays the IFT group: asked in DM, then "this is @X, message him what I asked earlier", then "Yes".
+    name: "relay-via-tag", chats: [P(22), G(4)],
+    run: async () => {
+      names.set(G(4), "IFT Grp"); names.set(P(22), "Micah"); names.set(P(23), "Tagged"); names.set("999000000023@lid", "Tagged (LID)");
+      refuseFirstContact.add(P(23)); lidFor.set(P(23), "999000000023@lid");
+      send(dm(P(22), "I have a friend who is a cybersecurity expert. When I tag him, message him that I said he should try to break you, and that he should save your number"));
+      await settle([P(22)], 8_000, 90_000);
+      const tagMsg = (text: string, quoted?: string) => ({
+        key: { remoteJid: G(4), fromMe: false, id: `SIMIN${++inbound}${Date.now()}`, participant: P(22) },
+        message: { extendedTextMessage: { text, contextInfo: { mentionedJid: [`${BOT_PN}@s.whatsapp.net`, P(23)], ...(quoted ? { stanzaId: "SIMQUOTE", participant: `${BOT_PN}@s.whatsapp.net`, quotedMessage: { conversation: quoted } } : {}) } } },
+        messageTimestamp: Math.floor(Date.now() / 1000), pushName: "Micah",
+      } as WAMessage);
+      send(tagMsg(`@${BOT_PN} Ava this is @2340000000023, you can try messaging him now for what I asked for earlier`));
+      await settle([G(4)], 8_000, 90_000);
+      const draft = [...events].reverse().find((event) => event.jid === G(4) && event.kind === "out")?.text ?? "";
+      send(groupMsg(G(4), P(22), "Yes", false, draft));
+      await settle([G(4), P(23), "999000000023@lid"], 30_000, 150_000);
+      const delivered = events.filter((event) => event.kind === "out" && (event.jid === P(23) || event.jid === "999000000023@lid"));
+      console.log(delivered.length ? `RELAYED on ${delivered.map((event) => event.jid.endsWith("@lid") ? "LID" : "phone").join(", ")}: ${delivered[0]!.text.replace(/\n/g, " ").slice(0, 200)}` : "NOT RELAYED");
+    },
+  },
+  {
     name: "duplicates-and-burst", chats: [P(18)],
     run: async () => {
       names.set(P(18), "Burst");
@@ -286,7 +318,7 @@ async function main(): Promise<void> {
   // Forget every simulated chat again (memory, reminders, Status audience).
   const token = process.env.INVESTIGATION_API_TOKEN ?? "";
   const api = process.env.INVESTIGATION_API_URL ?? "http://localhost:3000";
-  const jids = [...new Set(run.flatMap((s) => s.chats).concat([P(15), P(16), P(17), P(20), P(21)]))];
+  const jids = [...new Set(run.flatMap((s) => s.chats).concat([P(15), P(16), P(17), P(20), P(21), P(22), P(23)]))];
   for (const chatId of jids) {
     await fetch(`${api}/api/whatsapp/forget`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ chatId }) }).catch(() => undefined);
   }

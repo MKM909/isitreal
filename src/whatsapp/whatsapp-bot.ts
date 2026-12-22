@@ -367,6 +367,58 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     });
   };
 
+  /**
+   * The first message to someone Ava has never chatted with. WhatsApp has to set up encryption with
+   * each of their devices first, and that step has been failing with "bad-request" for new people.
+   * On that failure she works out which device WhatsApp refuses (logged masked, so it can be fixed
+   * for good) and tries again on the person's other WhatsApp id (their LID, or their number).
+   * Returns the id the message went to.
+   */
+  const sendFirstMessage = async (socket: WASocket, to: string, text: string, otherId?: string): Promise<string> => {
+    try {
+      await sendText(socket, to, text);
+      return to;
+    } catch (error) {
+      const reason = describeWaError(error);
+      if (!/bad-request/i.test(reason)) throw error;
+      await diagnoseSessionFailure(socket, to).catch(() => undefined);
+      const alternative = otherId && otherId !== to ? otherId
+        : to.endsWith("@s.whatsapp.net") ? await socket.onWhatsApp(to).then((found) => {
+          const lid = found?.[0]?.lid;
+          return typeof lid === "string" && lid ? jidNormalizedUser(lid.includes("@") ? lid : `${lid}@lid`) : undefined;
+        }).catch(() => undefined) : undefined;
+      if (!alternative) throw error;
+      try {
+        await sendText(socket, alternative, text);
+        console.info(`A first message went through on the person's ${alternative.endsWith("@lid") ? "LID" : "phone-number"} id after the ${to.endsWith("@lid") ? "LID" : "phone-number"} id failed.`);
+        return alternative;
+      } catch (retryError) {
+        console.warn(`The retry on the person's other id failed too: ${describeWaError(retryError)}`);
+        throw error;
+      }
+    }
+  };
+  /** Sets up encryption one device at a time to find which device WhatsApp refuses (masked log). */
+  const diagnoseSessionFailure = async (socket: WASocket, to: string): Promise<void> => {
+    const me = socket.user?.id;
+    if (!me) return;
+    const meUser = jidNormalizedUser(me).split("@")[0];
+    const isLid = to.endsWith("@lid");
+    const devices = await socket.getUSyncDevices([me, to], false, true);
+    const all = [{ user: to.split("@")[0]!, device: 0 }, { user: meUser!, device: 0 }, ...devices];
+    const seen = new Set<string>();
+    const results: string[] = [];
+    for (const { user, device } of all) {
+      const mine = user === meUser;
+      const jid = jidEncode(mine && isLid ? (socket.user?.lid?.split(":")[0]?.split("@")[0] ?? user) : user, isLid ? "lid" : "s.whatsapp.net", device);
+      if (seen.has(jid)) continue;
+      seen.add(jid);
+      const ok = await socket.assertSessions([jid], false).then(() => true).catch(() => false);
+      results.push(`${mine ? "Ava" : "them"}:${device ?? 0}${ok ? "" : "✗"}`);
+    }
+    console.warn(`First-message encryption setup on a ${isLid ? "LID" : "phone-number"} id, per device (✗ = refused): ${results.join(" ")}`);
+  };
+
   /** Sends a photo or file back, through the same paced outbound queue as text. */
   const sendMedia = (socket: WASocket, jid: string, content: AnyMessageContent, quoted?: WAMessage): Promise<WAMessage | undefined> => {
     return paced(jid, async () => {
@@ -638,7 +690,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       const members = groupMembers.get(jid);
       const tagged = context.mentionedJids
         .filter((mentioned) => !botIds.filter(Boolean).some((id) => bareUserId(mentioned) === bareUserId(id)))
-        .map((mentioned) => ({ name: members?.get(bareUserId(mentioned))?.name ?? "someone in the group", jid: jidNormalizedUser(mentioned), tag: `@${bareUserId(mentioned)}` }));
+        .map((mentioned) => ({ name: members?.get(bareUserId(mentioned))?.name || contactBook.find(jidNormalizedUser(mentioned))?.name || contactBook.find(jidNormalizedUser(mentioned))?.savedName || UNNAMED_TAG, jid: jidNormalizedUser(mentioned), tag: `@${bareUserId(mentioned)}` }));
       let said = asked;
       for (const person of tagged) said = said.split(person.tag).join(`@${person.name}`);
       const taggedNote = tagged.length ? `\n[They tagged: ${tagged.map((person) => person.name).join(", ")} (in this group)]` : "";
@@ -837,7 +889,9 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     // Someone tagged in this message counts as the most recent (they're who was meant).
     const members: Array<{ name: string; jid: string; at?: number }> = fromGroup ? [...fromGroup.tagged.map((person) => ({ ...person, at: Date.now() + 1 })), ...(groupMembers.get(fromGroup.group)?.values() ?? [])].filter((member, index, all) => all.findIndex((other) => other.jid === member.jid) === index) : [];
     // In a group, everyone tagged counts even if they weren't named in words.
-    const names = fromGroup && fromGroup.tagged.length && wanted.every((name) => /^(them|both|all|everyone|these people)$/i.test(name) || !name) ? fromGroup.tagged.map((person) => person.name) : wanted.length ? wanted : fromGroup?.tagged.map((person) => person.name) ?? [];
+    const names = fromGroup && fromGroup.tagged.length && (wanted.every((name) => /^(them|him|her|both|all|everyone|these people|this person|the person( (they|i|you) tagged)?)$/i.test(name) || !name)
+      // One person tagged and a name that fits nobody here: the tag is who they mean.
+      || (fromGroup.tagged.length === 1 && wanted.length === 1 && !members.some((member) => nameMatchScore(wanted[0]!.toLowerCase(), member.name) > 1))) ? fromGroup.tagged.map((person) => person.name) : wanted.length ? wanted : fromGroup?.tagged.map((person) => person.name) ?? [];
     for (const name of names.slice(0, MAX_RECIPIENTS)) {
       const lower = name.toLowerCase();
       if (fromGroup) {
@@ -867,9 +921,9 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     }
     const drafts = people.map((person) => ({ to: person.to, name: person.name, inGroup: person.inGroup, at: Date.now(),
       // Honest about who is writing: Ava passes the message on; she never pretends to be the person.
-      text: `Hi ${person.name.split(/\s+/)[0]}, it's Ava (an assistant on WhatsApp) with a message from ${from}:\n\n${body.trim().slice(0, 1_000)}` }));
+      text: `${person.name === UNNAMED_TAG ? "Hi" : `Hi ${person.name.split(/\s+/)[0]}`}, it's Ava (an assistant on WhatsApp) with a message from ${from}:\n\n${body.trim().slice(0, 1_000)}` }));
     pendingOutbound.set(fromGroup?.key ?? jid, drafts);
-    const list = people.map((person) => person.name).join(", ");
+    const list = people.map((person) => person.name === UNNAMED_TAG ? "the person you tagged" : person.name).join(", ");
     const note = missing.length ? `\n\n(I don't have ${missing.join(", ")} saved, so they're left out. Share their contact with me to add them.)` : "";
     await say(people.length === 1
       ? `I'll ${fromGroup ? "DM" : "send this to"} ${list}${fromGroup ? " this" : ""}:\n\n"${drafts[0]!.text}"${note}\n\nReply *yes* to send it, or tell me what to change.`
@@ -886,13 +940,15 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       while (!outboundOverall.take("all") && waited < 60_000) { await new Promise((resolve) => setTimeout(resolve, 5_000)); waited += 5_000; }
       if (waited >= 60_000) { held = drafts.length - sent.length - failed.length; break; }
       // Someone from a group is on WhatsApp already; a saved number is checked first.
-      const exists = draft.inGroup ? [{ exists: true, jid: draft.to }] : await activeSocket?.onWhatsApp(draft.to).catch(() => undefined);
+      const exists = draft.inGroup ? [{ exists: true, jid: draft.to, lid: undefined as unknown }] : await activeSocket?.onWhatsApp(draft.to).catch(() => undefined);
       if (!exists?.[0]?.exists) { failed.push(`${draft.name} (not on WhatsApp)`); continue; }
+      const lid = typeof exists[0].lid === "string" && exists[0].lid ? jidNormalizedUser(exists[0].lid.includes("@") ? exists[0].lid : `${exists[0].lid}@lid`) : undefined;
       try {
-        await sendText(socket, exists[0].jid, draft.text);
-        sent.push(draft.name);
-      } catch {
-        failed.push(draft.name);
+        await sendFirstMessage(socket, exists[0].jid, draft.text, lid);
+        sent.push(draft.name === UNNAMED_TAG ? "the person you tagged" : draft.name);
+      } catch (error) {
+        console.warn(`Could not pass a message on to someone's contact: ${describeWaError(error)}`);
+        failed.push(draft.name === UNNAMED_TAG ? "the person you tagged" : draft.name);
       }
     }
     const parts = [
@@ -1394,13 +1450,15 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           // Waiting for a yes/no on a message to one of their contacts?
           const outboundKey = group ? `${jid}|${bareUserId(group.sender ?? "")}` : jid;
           const outbound = pendingOutbound.get(outboundKey);
-          if (outbound && text) {
+          // In a group, "text" carries the thread around it; the answer is only what they said.
+          const answer = group ? (group.fileRequestText ?? "").replace(/@\S+/g, "").trim() : text ?? "";
+          if (outbound && answer) {
             pendingOutbound.delete(outboundKey);
-            if (Date.now() - (outbound[0]?.at ?? 0) < 15 * 60_000 && /^\s*(yes|yeah|yep|yup|ok(ay)?|sure|send( it)?|go ahead|do it)\b[\s.!👍]*$/i.test(text)) {
+            if (Date.now() - (outbound[0]?.at ?? 0) < 15 * 60_000 && /^\s*(yes|yeah|yep|yup|ok(ay)?|sure|send( it)?|go ahead|do it)\b[\s.!👍]*$/i.test(answer)) {
               await deliverToContacts(socket, group ? (speakerIds[0] ?? jid) : jid, group ? speakerIds.slice(1) : aliases, outbound, say);
               return;
             }
-            if (/^\s*(no|nope|don'?t|cancel|stop|wait)\b/i.test(text)) {
+            if (/^\s*(no|nope|don'?t|cancel|stop|wait)\b/i.test(answer)) {
               await say("Okay, I won't send it.");
               return;
             }
@@ -2329,8 +2387,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
           try {
             void socket.sendPresenceUpdate("composing", to).catch(() => undefined);
             await delay(2_000);
-            await sendText(socket, to, text);
-            if (me) await socket.sendMessage(to, { contacts: { displayName: "Ava - Is It Real", contacts: [{ vcard: avaVcard(me) }] } });
+            const sentTo = await sendFirstMessage(socket, to, text, record.pn && record.lid ? (to === record.pn ? record.lid : record.pn) : undefined);
+            if (me) await socket.sendMessage(sentTo, { contacts: { displayName: "Ava - Is It Real", contacts: [{ vcard: avaVcard(me) }] } });
             contactBook.update(record, kind === "intro" ? { introAt: Date.now() } : { nudges: [...record.nudges, Date.now()] });
             recordAssistantTurn(to, [record.pn, record.lid].filter((id): id is string => Boolean(id) && id !== to), kind === "intro"
               ? `(I messaged them privately for the first time after we chatted in a group.)\n${text}`
@@ -2338,6 +2396,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             console.info(kind === "intro" ? "Sent a one-time intro DM to someone from a group." : "Asked someone to save Ava's number.");
           } catch (error) {
             console.warn(`Could not send a ${kind}: ${describeWaError(error)}`);
+            if (kind === "intro") contactBook.update(record, { introFailures: (record.introFailures ?? 0) + 1 });
           } finally {
             void socket.sendPresenceUpdate("paused", to).catch(() => undefined);
           }
@@ -2656,3 +2715,6 @@ function delayUnlessAborted(milliseconds: number, signal: AbortSignal): Promise<
 function normalizeLinkKey(url: string): string {
   try { const parsed = new URL(url); return `${parsed.hostname.replace(/^www\./, "").toLowerCase()}${parsed.pathname.replace(/\/$/, "")}`; } catch { return url.trim().toLowerCase(); }
 }
+
+/** What a tagged group member is called when Ava has no name for them yet. */
+const UNNAMED_TAG = "the person they tagged";

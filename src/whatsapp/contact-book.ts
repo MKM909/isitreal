@@ -25,6 +25,8 @@ export interface ContactRecord {
   savedName?: string;
   saveFailedAt?: number;
   introAt?: number;
+  /** Failed hello attempts; after a few she stops trying instead of retrying every 20 minutes. */
+  introFailures?: number;
   nudges: number[];
   viewedStatusAt?: number;
 }
@@ -67,7 +69,7 @@ export function needsSaving(record: ContactRecord, inAddressBook: (pn: string) =
 
 /** One private hello, ever, to someone who vibed with her in a group but has never DMed her. */
 export function dueForIntro(record: ContactRecord, now = Date.now()): boolean {
-  return record.introAt === undefined && record.lastDmAt === undefined && vibesWithAva(record, now);
+  return record.introAt === undefined && record.lastDmAt === undefined && (record.introFailures ?? 0) < 3 && vibesWithAva(record, now);
 }
 
 /** A weekly "save my number" ask, until they view a Status or have been asked MAX_NUDGES times. */

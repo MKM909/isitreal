@@ -155,15 +155,23 @@ export class WhatsAppChatMemory {
    * This person's own memory for use in a group they're speaking in: what they told Ava (newest
    * first, plus whatever matches the message by meaning). Only ever shown for their own messages.
    */
-  async recall(message: string): Promise<{ facts: string[]; related: string[] }> {
-    const [factsResult, related] = await Promise.all([
+  async recall(message: string): Promise<{ facts: string[]; related: string[]; recentPrivate: string[] }> {
+    const [factsResult, related, recent] = await Promise.all([
       this.db.from("memory_nodes").select("content")
         .eq("owner_user_id", this.userId).eq("node_type", "preference").is("valid_until", null)
         .order("created_at", { ascending: false }).limit(25),
       this.store.search(this.userId, message, { scopeIds: [this.scopeId], matchCount: 8 }).catch(() => []),
+      // Their private chat with Ava in the last few hours, so "do what I asked you earlier" in a
+      // group makes sense to her.
+      this.db.from("memory_nodes").select("content,properties,created_at")
+        .eq("owner_user_id", this.userId).eq("node_type", "conversation").is("case_id", null)
+        .or("properties->>source.is.null,properties->>source.neq.group")
+        .gte("created_at", new Date(Date.now() - 6 * 60 * 60_000).toISOString())
+        .order("created_at", { ascending: false }).limit(10),
     ]);
     const facts = (factsResult.data ?? []).reverse().map((row) => String(row.content));
-    return { facts, related: relatedNotes(related, facts) };
+    const recentPrivate = (recent.data ?? []).reverse().map((row) => `${(row.properties as { role?: string })?.role === "assistant" ? "You" : "Them"} (${String(row.created_at).slice(11, 16)} UTC): ${String(row.content).replace(/\s+/g, " ").slice(0, 400)}`);
+    return { facts, related: relatedNotes(related, facts), recentPrivate };
   }
 
   /** Saves a contact card the person shared (private to them). Returns false if it was already saved. */
