@@ -232,3 +232,26 @@ export function personIds(key: { remoteJid?: string | null; participant?: string
   const phoneFirst = [...normalized.filter((id) => id.endsWith("@s.whatsapp.net")), ...normalized.filter((id) => !id.endsWith("@s.whatsapp.net"))];
   return [...new Set(phoneFirst)];
 }
+
+/** Ava's own website: never auto-checked (a new domain, so she'd warn people about herself). */
+export function isOwnSiteUrl(url: string, ownHosts: string[] = ["isitreal.cv"]): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+    return ownHosts.some((own) => host === own || host.endsWith(`.${own}`));
+  } catch { return false; }
+}
+
+/**
+ * Someone in the last few messages asked for a link ("send the link", "what's the site?", "web url
+ * for X"): a link that follows is an answer between friends, not a forwarded offer, so the group is
+ * only interrupted if it is actually malicious.
+ */
+export function linkWasRequested(thread: Array<{ text: string; at: number }>, now = Date.now()): boolean {
+  return thread
+    .filter((entry) => now - entry.at <= 10 * 60_000)
+    .slice(-6)
+    .some((entry) => /\b(?:send|drop|share|give|post|paste|forward)\b[^.?!]{0,25}\b(?:the |your |that |a |me )?(?:link|url|site|website|address)\b/i.test(entry.text)
+      || /\b(?:link|url|website|site|web address)\b[^.?!]{0,30}\?/i.test(entry.text)
+      || /\b(?:web ?url|website|site|link) (?:for|to|of)\b/i.test(entry.text)
+      || /\bwhat(?:'s| is) (?:the|your|their) (?:link|url|site|website)\b/i.test(entry.text));
+}

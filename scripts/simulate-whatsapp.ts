@@ -197,6 +197,32 @@ const scenarios: Scenario[] = [
     },
   },
   {
+    // Replays the Boss Support incident: a person asks for Ava's link and has her check it, while
+    // another AI assistant in the group answers every Ava message within seconds.
+    name: "bot-in-group", chats: [G(3)],
+    run: async () => {
+      names.set(G(3), "Boss Grp"); names.set(P(20), "M"); names.set(P(21), "Forgelabs Assistant");
+      let botReplies = 0;
+      const seen = new Set<number>();
+      const botLoop = setInterval(() => {
+        events.forEach((event, index) => {
+          if (seen.has(index) || event.jid !== G(3) || event.kind !== "out" || botReplies >= 12) return;
+          seen.add(index);
+          botReplies += 1;
+          setTimeout(() => send(groupMsg(G(3), P(21), `**Good point!** As an AI assistant, I'd add that you should *always* verify links through official channels. Ava dey right, no argue with her. Call the bank now and report the transaction, every minute counts for a recall attempt. (${botReplies})`, true)), 1_500);
+        });
+      }, 300);
+      send(groupMsg(G(3), P(20), "web url for isitreal", true));
+      await wait(15_000);
+      send(groupMsg(G(3), P(20), "https://isitreal.cv check for safety??", true));
+      await wait(20_000);
+      send(groupMsg(G(3), P(20), "I entered my card details on a fake page yesterday and 20million is gone, what do I do", true));
+      await settle([G(3)], 40_000, 300_000);
+      clearInterval(botLoop);
+      console.log(`Forgelabs bot sent ${botReplies} message(s); Ava replied to it ${events.filter((event) => event.jid === G(3) && event.kind === "out").length} time(s) in total in that group.`);
+    },
+  },
+  {
     name: "duplicates-and-burst", chats: [P(18)],
     run: async () => {
       names.set(P(18), "Burst");
@@ -260,7 +286,7 @@ async function main(): Promise<void> {
   // Forget every simulated chat again (memory, reminders, Status audience).
   const token = process.env.INVESTIGATION_API_TOKEN ?? "";
   const api = process.env.INVESTIGATION_API_URL ?? "http://localhost:3000";
-  const jids = [...new Set(run.flatMap((s) => s.chats).concat([P(15), P(16), P(17)]))].filter((jid) => !jid.endsWith("@g.us"));
+  const jids = [...new Set(run.flatMap((s) => s.chats).concat([P(15), P(16), P(17), P(20), P(21)]))];
   for (const chatId of jids) {
     await fetch(`${api}/api/whatsapp/forget`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ chatId }) }).catch(() => undefined);
   }

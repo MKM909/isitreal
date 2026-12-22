@@ -239,33 +239,31 @@ test("a standalone 'check this' invites the attachment instead of complaining or
   assert.match(decision.reply, /send it over/i);
 });
 
-test("understands an untagged group reply after someone called Ava by name", async () => {
+test("in a group, a safety follow-up goes to the model with the thread, never a canned line", async () => {
+  let prompt = "";
   const model = {
     generateJson: async () => ({}),
-    generateText: async () => { throw new Error("a group safety follow-up must not reach the model"); },
+    generateText: async (request: { userPrompt: string }) => { prompt = request.userPrompt; return "ACTION: reply\nCLAIM: none\nREMEMBER: none\nREPLY: Good, then just leave it alone."; },
   };
-  const decision = await decideConversationTurn(model, {
+  const decision = await decideConversationTurn(model as never, {
     facts: [], cases: [],
     turns: [{ role: "assistant", text: "Have you opened that link or typed anything into it?", at: "now" }],
-  }, "Ada: [The last messages in the group before this one:\nMike: Ava\n]\n\nNo I didn't", undefined, { group: true });
-
-  assert.equal(decision.action, "reply");
-  assert.match(decision.reply, /leave it alone|delete the message/i);
+  }, "Forgelabs Assistant: [The last messages in the group before this one, oldest first:\nM: I entered my account/card details and 20million is gone\n]\n\nM, stop reading, start dialing.", undefined, { group: true });
+  assert.equal(decision.reply, "Good, then just leave it alone.");
+  assert.match(prompt, /stop reading, start dialing/);
 });
 
-test("recovers a link safety follow-up when the last risky case saved before its reply turn", async () => {
-  const model = {
-    generateJson: async () => ({}),
-    generateText: async () => { throw new Error("a saved risky case is enough to recognize this short follow-up"); },
-  };
-  const decision = await decideConversationTurn(model, {
-    facts: [], turns: [],
-    cases: [{ at: new Date().toISOString(), submission: "https://example.invalid", summary: "Suspicious", claims: [],
-      links: [{ url: "https://example.invalid", risk: "suspicious", summary: "The page looked unusual." }], advice: [] }],
-  }, "No I didn't");
-
-  assert.equal(decision.action, "reply");
-  assert.match(decision.reply, /delete|leave it alone/i);
+test("a DM safety follow-up answers only straight after the question, and never loops on its own answer", async () => {
+  let modelCalls = 0;
+  const model = { generateJson: async () => ({}), generateText: async () => { modelCalls += 1; return "ACTION: reply\nCLAIM: none\nREMEMBER: none\nREPLY: Okay."; } };
+  const asked = await decideConversationTurn(model, { facts: [], cases: [], turns: [{ role: "assistant", text: "Have you opened that link or typed anything into it?", at: "now" }] }, "I typed my card details");
+  assert.match(asked.reply, /Call your bank/);
+  assert.equal(modelCalls, 0);
+  const again = await decideConversationTurn(model, { facts: [], cases: [], turns: [{ role: "assistant", text: asked.reply, at: "now" }] }, "I typed my card details and they took 20million");
+  assert.equal(again.reply, "Okay.");
+  // A risky check an hour ago no longer turns every message into a safety follow-up.
+  const later = await decideConversationTurn(model, { facts: [], turns: [], cases: [{ at: new Date().toISOString(), submission: "https://example.invalid", summary: "Suspicious", claims: [], links: [{ url: "https://example.invalid", risk: "suspicious", summary: "Odd." }], advice: [] }] }, "No I didn't");
+  assert.equal(later.reply, "Okay.");
 });
 
 test("decision retries a blank model response", async () => {
@@ -317,4 +315,13 @@ test("status nudges are recognised without the model", async () => {
   const { isStatusNudge } = await import("./conversation");
   for (const yes of ["???", "?", "its taking long 😩", "any update?", "how far with the check", "Hello??", "you dey there?", "it's taking too long"]) assert.equal(isStatusNudge(yes), true, yes);
   for (const no of ["is this real?", "check this link https://x.com", "what about MTN?", "remind me tomorrow", "lol"]) assert.equal(isStatusNudge(no), false, no);
+});
+
+test("the group thread is stripped, so rules and link checks see only what this person said", async () => {
+  const { currentGroupMessage, onlyOwnSite } = await import("./conversation");
+  const text = "Forgelabs Assistant: [You're mid-conversation with them in this group and they didn't tag you this time. If this isn't meant for you or about your chat, ignore it.]\n[The last messages in the group before this one, oldest first:\nM: I entered my card details at https://fake.example and 20million is gone\nAva: https://isitreal.cv\n]\n\nM, stop reading, start dialing.";
+  assert.equal(currentGroupMessage(text), "M, stop reading, start dialing.");
+  assert.equal(onlyOwnSite("https://isitreal.cv check for safety??"), true);
+  assert.equal(onlyOwnSite("is isitreal.cv the same as isitreal-ng.com?"), false);
+  assert.equal(onlyOwnSite("hello"), false);
 });

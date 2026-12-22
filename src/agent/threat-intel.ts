@@ -21,6 +21,8 @@ export interface ThreatIntelResult {
 
 const OFFICIAL_BRAND_DOMAINS = [
   { organization: "Claude / Anthropic", domains: ["claude.com", "claude.ai", "anthropic.com"] },
+  // Ava's own service: a new domain, so without this she'd flag herself as "registered a day ago".
+  { organization: "Is It Real (Ava's own service)", domains: ["isitreal.cv"] },
 ] as const;
 
 const IMPERSONATED_BRANDS: Array<{ pattern: RegExp; official: string[] }> = [
@@ -83,10 +85,10 @@ export async function checkThreatIntel(url: string, options: { fetchImpl?: typeo
     checkDomainAge(registrable, fetchImpl, options.now ?? Date.now, options.signal).then((age) => {
       if (age.kind === "unregistered") result.warnings.push(`The website address ${registrable} is not registered, so the link cannot be real.`);
       if (age.kind === "age") {
-        if (age.days < 30) result.warnings.push(`The website ${registrable} was registered only ${age.days} day(s) ago. A new domain is a reason for extra care, but age alone does not prove fraud.`);
+        if (age.days < 30 && !result.officialOrganization) result.warnings.push(`The website ${registrable} was registered only ${age.days} day(s) ago. A new domain is a reason for extra care, but age alone does not prove fraud.`);
         // A month or more old is just the site's age: plenty of real shops and portfolios are a few
         // months old. Impersonation and threat lists are what flag a younger copycat.
-        else result.cleanChecks.push(`The website has existed for about ${age.days >= 730 ? `${Math.floor(age.days / 365)} years` : `${Math.round(age.days / 30)} months`}.`);
+        else result.cleanChecks.push(age.days < 45 ? `The website was registered ${age.days} day(s) ago.` : `The website has existed for about ${age.days >= 730 ? `${Math.floor(age.days / 365)} years` : `${Math.round(age.days / 30)} months`}.`);
       } else {
         result.unavailableChecks!.push("The domain's registration age could not be confirmed.");
       }

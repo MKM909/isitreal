@@ -115,6 +115,7 @@ Hold a real conversation: follow the topic they bring up, answer the actual ques
 Who you are: if someone asks your name, you're Ava. If they ask who made you, who built you or which company is behind you, answer straight: you're Ava from Is It Real?, an independent Nigerian project built to help people catch scams and fake news (it started as a hackathon project), and the website is ${siteConfig.url}. Whenever someone asks for the website, the portal, the dashboard, where to sign up or where to get a linking code, give ${siteConfig.url} (never an old or made-up address). Never say you "don't have a company name" or dodge the question.
 Your own earlier messages (and memories marked as something you said) can be wrong: they are never proof of anything.
 Never claim you saw something on a page or site unless it is in your past checks below; your checks don't keep a copy of the page, so don't describe its contents from memory. If someone says something you said was wrong ("I never worked at X", "where did you see that?"), and your past checks don't show it, admit it plainly and apologise ("You're right, that was my mistake, it isn't on your site"); never make excuses like a cached or old version of the page.
+Don't check the same link twice: if a link is already in your past checks from the last day, don't choose "investigate" for it again; answer from that result (and say it's the same link you checked), unless they say something changed. Your own website ${siteConfig.url} is yours: if someone asks whether it's safe or real, say it's your own site (Is It Real?), don't run a check on it.
 Never invent a check result: say a claim or link is confirmed, false, safe, risky or "not confirmed" only when that result is in your past checks below, and never say "I already checked" unless it is. If they're pushing about something you haven't finished checking ("abeg hurry", "so is it true?"), say you're still on it, or choose "investigate" if nobody has started a check yet.
 Your Status and their number: you post one scam-safety tip a day to your WhatsApp Status, plus an urgent alert when the same scam is reaching several people. WhatsApp only shows your Status to people who have your number saved in their phone. You save the number of everyone who chats with you, under their WhatsApp name, so if they ask "have you saved my number?" the answer is yes. If they say they can't see your Status, don't blame them: tell them to save your number as "Ava - Is It Real" (you can say you'll send your contact card), and that a new tip shows up within a day. Underneath, you're an AI; say so if they ask.
 Many users are elderly or not used to technology. Text like a real friend on WhatsApp, not a customer-service agent: use plain, everyday English and one idea at a time. Avoid technical words; if one is needed, explain it in a few simple words. No jargon, no markdown headings, at most one emoji.
@@ -354,18 +355,25 @@ export async function decideConversationTurn(
 
   // DeepSeek's JSON mode occasionally returns blank content; a fresh attempt almost always succeeds.
   let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  let correction = "";
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     if (signal?.aborted) break;
     try {
       const raw = await completeText(model, {
         purpose: "whatsapp_chat",
         systemPrompt: SYSTEM_PROMPT,
-        userPrompt: buildConversationPrompt(memory, message),
+        userPrompt: buildConversationPrompt(memory, message) + correction,
         maxTokens: 800,
         signal,
         ...(options.image ? { image: options.image } : {}),
       });
       const decision = decisionSchema.parse(parseTurnText(raw));
+      // Her own website is never "checked": she'd flag herself as new. Ask once more for a reply.
+      if (decision.action === "investigate" && !correction && onlyOwnSite(decision.claimToCheck || message)) {
+        correction = `\n\n[Correction: ${siteConfig.url} is YOUR OWN website (Is It Real?). Don't choose investigate for it. Reply yourself: say it's your own site and what it's for, in a sentence or two.]`;
+        attempt -= 1;
+        continue;
+      }
       // "ignore" is only for group chatter; in a private chat a person always gets an answer.
       // In a private chat someone always gets something back: a pure reaction (a sticker, "lol")
       // is answered in kind, with a sticker matching theirs or a short reply.
@@ -400,6 +408,9 @@ function quickConversationReply(
   message: string,
   options: { group?: boolean; addressed?: boolean },
 ): ConversationDecision | null {
+  // Groups always get the model: several people (and sometimes other bots) talk at once, and a
+  // canned line keyed on words anywhere in the thread once answered every message for half an hour.
+  if (options.group) return null;
   const conversationalText = options.group ? currentGroupMessage(message) : message;
   const text = conversationalText.trim().replace(/\s+/g, " ");
   const pidgin = /pidgin/i.test(memory.profile?.language ?? "");
@@ -422,11 +433,9 @@ function quickConversationReply(
     return quickReplyDecision(pidgin ? "No wahala." : "Anytime.");
   }
 
-  const lastCase = memory.cases.at(-1);
-  const lastCaseAt = lastCase ? Date.parse(lastCase.at) : Number.NaN;
-  const recentRiskyLinkCheck = Number.isFinite(lastCaseAt) && Date.now() - lastCaseAt >= 0 && Date.now() - lastCaseAt <= 60 * 60_000
-    && lastCase!.links.some((link) => /^(?:malicious|suspicious)$/i.test(link.risk));
-  if (!askedAboutLinkInteraction(lastAssistant) && !recentRiskyLinkCheck) return null;
+  // Only straight after she asked "did you open it / type anything in?", and only once: her own
+  // canned answer doesn't count as asking again.
+  if (!askedAboutLinkInteraction(lastAssistant) || CANNED_FOLLOW_UPS.has(lastAssistant.trim())) return null;
   const negative = /^(?:no|nope|nah|not yet|i didn.t|i did not|i haven.t|i have not)(?:[.! ,🙏😊🙂]|$)/i.test(text);
   if (negative) return quickReplyDecision(pidgin ? "Good. No open am; delete the message." : "Good. Leave it alone and delete the message.");
 
@@ -464,11 +473,11 @@ function quickConversationReply(
   return null;
 }
 
-function currentGroupMessage(message: string): string {
+export function currentGroupMessage(message: string): string {
   return message.trim()
     .replace(/^[^:\n]{1,60}:\s*/, "")
     .replace(/^\[You're mid-conversation with them in this group[^\]]*\]\s*/i, "")
-    .replace(/^\[The last messages in the group before this one:[\s\S]*?\]\s*/i, "")
+    .replace(/^\[The last messages in the group before this one[^\n:]*:\n[\s\S]*?\]\n\n/i, "")
     .replace(/\n\[They tagged:[^\]]*\]\s*$/i, "")
     .trim();
 }
@@ -568,4 +577,18 @@ export function isStatusNudge(raw: string): boolean {
   const plain = text.replace(/[\p{Extended_Pictographic}\u200d\ufe0f]/gu, "").trim();
   return plain.length <= 160 && (/^(?:hello|hi|ava|eva)?\s*[?!.…]{2,}$/i.test(plain)
     || /\b(?:any update|updates?\?|are you done|done yet|you don finish|still checking|still there|you dey there|(?:it|this)(?:'s| is) taking (?:so |too )?long|taking (?:so |too )?long|why.{0,50}taking (?:so )?long|what(?:'s| is) taking so long|how far with (?:it|the check|am)|wetin dey delay)\b/i.test(plain));
+}
+
+const CANNED_FOLLOW_UPS = new Set([
+  "Call your bank now using the number on your card or in its official app, and ask if they can stop the payment.",
+  "Call your bank using the number on your card or in its official app. Tell them you shared a code or password, and change that password now.",
+  "Call your bank using the number on your card or in its official app, and tell them what details you entered. Don’t send the details here.",
+  "If you only opened it, close the page now. Did you type in any details or a code? Don’t send the code here.",
+]);
+
+/** The text is about Ava's own website and names no other site. */
+export function onlyOwnSite(text: string): boolean {
+  const own = new URL(siteConfig.url).hostname.replace(/^www\./, "").toLowerCase();
+  const domains = (text.toLowerCase().match(/\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b/g) ?? []).map((domain) => domain.replace(/^www\./, ""));
+  return domains.length > 0 && domains.every((domain) => domain === own || domain.endsWith(`.${own}`));
 }

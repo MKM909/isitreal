@@ -13,10 +13,11 @@ import { createProgressMessageSelector, INITIAL_INVESTIGATION_ACKNOWLEDGEMENT, p
 import { createWhatsAppQrPage, createWhatsAppQrStatusPage } from "./qr-html";
 import qrcodeTerminal from "qrcode-terminal";
 import {
-  formatGroupLinkWarning, GROUP_ACTIVATION_NOTICE, GROUP_ADMIN_ONLY_NOTICE, GROUP_DEACTIVATION_NOTICE,
+  formatGroupLinkWarning, isOwnSiteUrl, linkWasRequested, GROUP_ACTIVATION_NOTICE, GROUP_ADMIN_ONLY_NOTICE, GROUP_DEACTIVATION_NOTICE,
   displayNameForModel, fileGroupPersistence, personIds, getMessageContext, IntervalScanQueue, isBotAddressed, mentionTag, stripBotMentions, isAdminParticipant, isGroupJid, LinkVerdictCache, MonitoredGroupStore, parseGroupCommand,
 } from "./group-monitor";
 import { FORGET_COMMAND, isStatusNudge } from "./conversation";
+import { BotPeers, botSignals } from "./bot-peers";
 import { REFERS_TO_PICTURE } from "@/agent/image-look";
 import { candidateChatIds, findBroadcast } from "./broadcast";
 import { RateLimiter } from "@/lib/rate-limit";
@@ -329,6 +330,18 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     : fileGroupPersistence(resolve(authDirectory, "monitored-groups.json")));
   await groups.load();
   const linkVerdicts = new LinkVerdictCache<LinkVerdict>(LINK_VERDICT_TTL_MS);
+  // Links already handled in a chat (auto-checked, warned about, or checked when someone asked), so
+  // the same link isn't checked or warned about twice in one conversation.
+  const handledLinks = new Map<string, number>();
+  // Other bots in groups: asked once, told once, then left alone (see bot-peers.ts).
+  const botPeers = new BotPeers();
+  const peerLoaded = new Set<string>();
+  const lastAvaGroupSendAt = new Map<string, number>();
+  const linkHandled = (chat: string, url: string, withinMs: number) => (handledLinks.get(`${chat}|${normalizeLinkKey(url)}`) ?? 0) > Date.now() - withinMs;
+  const markLinkHandled = (chat: string, url: string) => {
+    handledLinks.set(`${chat}|${normalizeLinkKey(url)}`, Date.now());
+    if (handledLinks.size > 5_000) handledLinks.delete(handledLinks.keys().next().value as string);
+  };
   const status: WhatsAppBotStatus = {
     state: "starting", scanIntervalSeconds: Math.round(scanIntervalMs / 1_000), pendingMessages: 0, lastScanAt: null, connectedSince: null,
   };
@@ -427,8 +440,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       return;
     }
     if (!groups.has(jid) || !parsed.text) return;
-    const urls = collectHttpUrls(parsed.text);
+    // Context first: not Ava's own site, and not a link this conversation already dealt with.
+    const urls = collectHttpUrls(parsed.text).filter((url) => !isOwnSiteUrl(url) && !linkHandled(jid, url, 24 * 60 * 60_000));
     if (urls.length === 0) return;
+    const requested = linkWasRequested(groupRecent.get(jid) ?? []);
+    const linkSender = message.key.participant || message.participant;
+    if (linkSender && botPeers.get(`${jid}|${bareUserId(linkSender)}`).verdict === "bot") return;
 
     const verdicts: LinkVerdict[] = [];
     const unchecked = urls.filter((url) => {
@@ -448,8 +465,10 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         return;
       }
     }
+    for (const url of urls) markLinkHandled(jid, url);
     const sender = message.key.participant || message.participant || undefined;
-    const warning = formatGroupLinkWarning(verdicts, sender ? mentionTag(sender) : "");
+    // A link someone asked for gets a warning only if it is actually malicious.
+    const warning = formatGroupLinkWarning(requested ? verdicts.filter((link) => link.risk === "malicious") : verdicts, sender ? mentionTag(sender) : "");
     if (!warning) {
       console.info("Checked a group link; no warning signs, nothing posted.");
       return;
@@ -638,11 +657,31 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       // Spoken to directly (tag, reply to her, her name): she never goes silent, at worst she reacts.
       const addressed = isBotAddressed(context, botIds) || mentionsAvaByName(ownText, namesHere);
       // Talking to her directly counts toward "vibing": after a few, she saves their number and says hi in DM.
-      if (addressed && sender && !offline) contactBook.noteGroupTalk(personIds(message.key as Parameters<typeof personIds>[0], sender), message.pushName ?? undefined, jid);
+      // (Counted after the bot check below: only people get saved and a hello in DM.)
+      // Another bot? Ask once (the model, in her words), tell it once, then leave it be.
+      if (followKey && !peerLoaded.has(followKey) && sessionStore) {
+        peerLoaded.add(followKey);
+        // Loaded in the background (this path isn't async); it applies from their next message.
+        void sessionStore.read(`peer-${followKey}`).then((saved) => botPeers.restore(followKey, saved as never)).catch(() => undefined);
+      }
+      const sinceAva = lastAvaGroupSendAt.get(jid);
+      const peer = followKey ? botPeers.decide(followKey, { name: message.pushName ?? undefined, text: own, msSinceAva: sinceAva ? Date.now() - sinceAva : undefined, addressedDirectly: addressed }) : { kind: "normal" as const };
+      if (followKey && sessionStore) {
+        const snapshot = botPeers.snapshot(followKey);
+        if (snapshot) void sessionStore.writeMany([[`peer-${followKey}`, snapshot]]).catch(() => undefined);
+      }
+      if (peer.kind === "silent") {
+        console.info(`Not replying in a group: ${peer.why}.`);
+        return;
+      }
+      const peerNote = peer.kind === "normal" ? "" : `${peer.note}\n`;
+      if (addressed && sender && !offline && peer.kind === "normal" && !botPeers.get(followKey).reasons.length) {
+        contactBook.noteGroupTalk(personIds(message.key as Parameters<typeof personIds>[0], sender), message.pushName ?? undefined, jid);
+      }
       // Sticker review runs inside the ordered chat lane; a slow review cannot let a later reply pass it.
       const groupSticker = Boolean(findStickerMessage(message.message) && !own.trim());
-      const finalText = groupSticker ? `${windowNote}${recentThread(jid)}[They sent a sticker: a sticker]` : text;
-      const dispatch = () => void queueDirectMessage(socket, jid, message, { sender, senderAliases: personIds(message.key as Parameters<typeof personIds>[0], sender), name: displayNameForModel(message.pushName), text: finalText, fileRequestText: said, image, document, documentSender, audio: quotedAudio, tagged: tagged.map(({ name, jid: taggedJid }) => ({ name, jid: taggedJid })), addressed: addressed || followingUp, sticker: groupSticker });
+      const finalText = groupSticker ? `${peerNote}${windowNote}${recentThread(jid)}[They sent a sticker: a sticker]` : `${peerNote}${text}`;
+      const dispatch = () => void queueDirectMessage(socket, jid, message, { sender, senderAliases: personIds(message.key as Parameters<typeof personIds>[0], sender), name: displayNameForModel(message.pushName), text: finalText, fileRequestText: said, image, document, documentSender, audio: quotedAudio, tagged: tagged.map(({ name, jid: taggedJid }) => ({ name, jid: taggedJid })), addressed: (addressed || followingUp) && peer.kind !== "explicit" && peer.kind !== "tell", sticker: groupSticker });
       if (!groupSticker) { lastGroupTextAt.set(followKey, Date.now()); if (lastGroupTextAt.size > 5_000) lastGroupTextAt.delete(lastGroupTextAt.keys().next().value as string); dispatch(); return; }
       // A sticker sent with a message ("Ava how far" + 😂) gets one answer, not two: wait a moment,
       // and if they also typed something, just react to the sticker.
@@ -1181,6 +1220,9 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       }
       // Each reply in a group keeps the conversation with this person open a little longer.
       if (group.sender) groupFollowUps.set(`${jid}|${bareUserId(group.sender)}`, Date.now() + GROUP_FOLLOW_UP_MS);
+      if (group.sender) botPeers.noteReply(`${jid}|${bareUserId(group.sender)}`);
+      lastAvaGroupSendAt.set(jid, Date.now());
+      if (lastAvaGroupSendAt.size > 2_000) lastAvaGroupSendAt.delete(lastAvaGroupSendAt.keys().next().value as string);
       return sendText(socket, jid, reply, message);
     };
     const imageSource = group ? group.image : (parsed.isImage ? message : undefined);
@@ -1231,6 +1273,17 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     /** Runs a check in this chat's check lane; the conversation lane is released straight away. */
     let checkSettings: { region?: string; language?: string } | undefined;
     const startCheck = (claimToCheck: string, kind: "check" | "search" = "check"): void => {
+      // The same link, already being checked or checked minutes ago in this chat: don't run it twice
+      // (a follow-up like "check for safety??" once started a second check of the same site).
+      const claimUrls = kind === "check" ? collectHttpUrls(claimToCheck) : [];
+      const onlyLinks = claimUrls.length > 0 && claimToCheck.replace(/https?:\/\/\S+/g, "").replace(/[^a-z]/gi, "").length < 60;
+      const running = (activeChecks.get(jid) ?? []).map((check) => check.claim).join(" ");
+      if (onlyLinks && claimUrls.every((url) => linkHandled(jid, url, 10 * 60_000) && running.includes(normalizeLinkKey(url).split("/")[0]!))) {
+        console.info("Skipped a repeat check of a link that is still being checked in this chat.");
+        if (message.key.id) void socket.sendMessage(jid, { react: { text: "👀", key: message.key } }).catch(() => undefined);
+        return;
+      }
+      for (const url of claimUrls) markLinkHandled(jid, url);
       checkStarted = true;
       const busy = (activeChecks.get(jid)?.length ?? 0) > 0;
       const entry = { claim: kind === "search" ? `Looking up: ${claimToCheck}` : claimToCheck, startedAt: Date.now(), stage: kind === "search" ? "search" : "understanding" };
@@ -2221,6 +2274,8 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
         const me = socket.user?.id ? bareUser(socket.user.id) : "";
         const due: Array<{ record: ContactRecord; kind: "intro" | "nudge" }> = [];
         for (const record of contactBook.all()) {
+          // Never a hello or a "save my number" to another bot (one was already counted as a friend).
+          if (record.name && botSignals({ name: record.name, text: "" }).length) continue;
           if (dueForIntro(record, now)) due.push({ record, kind: "intro" });
           else if (dueForNudge(record, now)) due.push({ record, kind: "nudge" });
         }
@@ -2556,4 +2611,8 @@ function delayUnlessAborted(milliseconds: number, signal: AbortSignal): Promise<
     };
     signal.addEventListener("abort", abort, { once: true });
   });
+}
+
+function normalizeLinkKey(url: string): string {
+  try { const parsed = new URL(url); return `${parsed.hostname.replace(/^www\./, "").toLowerCase()}${parsed.pathname.replace(/\/$/, "")}`; } catch { return url.trim().toLowerCase(); }
 }

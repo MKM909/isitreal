@@ -10,7 +10,8 @@ import { describeTone, updateTone } from "@/style/tone";
 import { parseReminder } from "@/whatsapp/proactive";
 import { WhatsAppChatMemory } from "@/memory/whatsapp-memory";
 import { styleGuidanceFor } from "@/style/style-store";
-import { decideConversationTurn, groupAcknowledgement } from "@/whatsapp/conversation";
+import { currentGroupMessage, decideConversationTurn, groupAcknowledgement } from "@/whatsapp/conversation";
+import { isOwnSiteUrl } from "@/whatsapp/group-monitor";
 import { isLinkOnly } from "@/agent/investigation";
 import { collectHttpUrls } from "@/whatsapp/message-utils";
 
@@ -122,9 +123,11 @@ export async function POST(request: Request): Promise<Response> {
     if (decision.action === "investigate" && isLinkOnly(ownText)) decision.claimToCheck = ownText.trim();
     // A reply about a link that was never checked here would be a guess: check it instead.
     // (Links already checked in this chat can be answered from the stored findings.)
+    // Only links in what this person just said (not the group thread around it), and never Ava's own site.
     if (decision.action === "reply") {
       const checked = context.cases.flatMap((entry) => [entry.submission, ...entry.links.map((link) => link.url)]).join("\n").toLowerCase();
-      const unchecked = collectHttpUrls(text).filter((url) => !checked.includes(url.toLowerCase().replace(/\/$/, "")));
+      const spoken = isGroup ? currentGroupMessage(text) : text;
+      const unchecked = collectHttpUrls(spoken).filter((url) => !isOwnSiteUrl(url) && !checked.includes(url.toLowerCase().replace(/\/$/, "")));
       if (unchecked.length > 0) {
         decision.action = "investigate";
         decision.claimToCheck = text;
