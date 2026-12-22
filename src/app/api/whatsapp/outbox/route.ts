@@ -11,6 +11,8 @@ const requestSchema = z.object({
   /** The memory owner of the one chat this message is for: the only chat it can go to. */
   ownerUserId: z.string().uuid(),
   brief: z.string().trim().min(20).max(1_500),
+  /** Text Ava's model already wrote and the team approved word for word; sent as it is. */
+  text: z.string().trim().min(20).max(700).optional(),
   /** Chats the bot can currently see; the server picks the one that belongs to ownerUserId. */
   jids: z.array(z.string().trim().min(5).max(200)).min(1).max(5_000),
 }).strict();
@@ -32,7 +34,7 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const memory = await WhatsAppChatMemory.open(jid);
     const context = await memory.loadContext(body.brief);
-    const text = await composeOneOffMessage(createModelClient({ timeoutMs: 40_000 }), context, body.brief, { group: jid.endsWith("@g.us") });
+    const text = body.text ?? await composeOneOffMessage(createModelClient({ timeoutMs: 40_000 }), context, body.brief, { group: jid.endsWith("@g.us") });
     await memory.addTurns([{ role: "assistant", text: `(You sent this on your own) ${text}` }]);
     return Response.json({ jid, text }, { headers: { "cache-control": "no-store" } });
   } catch {
