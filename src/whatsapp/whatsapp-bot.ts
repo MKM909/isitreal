@@ -535,6 +535,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       // Reactions, edits, deletes and receipts aren't new messages: they must not cancel a reply.
       if (!hasUserContent(message.message)) return;
       contactBook.noteDm(personIds(message.key as Parameters<typeof personIds>[0]), message.pushName ?? undefined, Date.now() - ageMs(message));
+      dmInboundAt.set(jid, Date.now());
       admitDirectMessage(socket, jid, message, true);
       return;
     }
@@ -1176,7 +1177,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     // aren't pinged for chatter. (Link warnings, which do concern them, still tag the sender.)
     const sayRaw = (reply: string) => {
       if (!group) {
-        return sendText(socket, jid, reply, quoteSourceMessage(message));
+        return sendText(socket, jid, reply, dmQuote(jid, message));
       }
       // Each reply in a group keeps the conversation with this person open a little longer.
       if (group.sender) groupFollowUps.set(`${jid}|${bareUserId(group.sender)}`, Date.now() + GROUP_FOLLOW_UP_MS);
@@ -1264,7 +1265,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
                 entry.stage = event.stage;
                 const update = nextProgressMessage(event.stage);
                 if (!update || group) return; // keep groups quiet: no step-by-step updates
-                void sendText(socket, jid, update, quoteSourceMessage(message)).then(showTyping, () => undefined);
+                void sendText(socket, jid, update, dmQuote(jid, message)).then(showTyping, () => undefined);
               }, checkSettings);
               await (chatSendTails.get(jid) ?? Promise.resolve());
               // The model writes a short, plain reply for this person; the template is only a fallback.
@@ -1925,6 +1926,19 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   let presenceTimer: NodeJS.Timeout | undefined;
   let proactiveTimer: NodeJS.Timeout | undefined;
   let contactTimer: NodeJS.Timeout | undefined;
+  // In a DM, quote the message being answered once, not on every bubble: quote again only when the
+  // answer moves to another message or they've sent something since, so it's clear what it answers.
+  const dmQuoted = new Map<string, { id: string; at: number }>();
+  const dmInboundAt = new Map<string, number>();
+  const dmQuote = <T extends { key: { id?: string | null } }>(chat: string, source: T): T | undefined => {
+    const id = source.key.id ?? "";
+    const last = dmQuoted.get(chat);
+    if (id && last && last.id === id && (dmInboundAt.get(chat) ?? 0) <= last.at) return undefined;
+    dmQuoted.set(chat, { id, at: Date.now() });
+    if (dmQuoted.size > 5_000) dmQuoted.delete(dmQuoted.keys().next().value as string);
+    if (dmInboundAt.size > 5_000) dmInboundAt.delete(dmInboundAt.keys().next().value as string);
+    return quoteSourceMessage(source);
+  };
   // When each person last typed to Ava in a group, to pair a sticker with the message sent beside it.
   const lastGroupTextAt = new Map<string, number>();
   const unreadable = new Map<string, number>();

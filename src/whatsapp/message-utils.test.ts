@@ -162,3 +162,15 @@ test("the fallback verdict quotes each claim instead of stating it", () => {
   assert.match(replies, /On “The Shell Nigeria graduate trainee 2027 recruitment programme is open”:/);
   assert.doesNotMatch(replies, /is shell-n\./);
 });
+
+test("the fallback says what an ordinary site is instead of 'not confirmed'", () => {
+  const replies = formatInvestigationReply({
+    summary: "",
+    claims: [],
+    links: [{ url: "https://micahokoh.cv", risk: "no_known_warning_signs", summary: "I checked the destination and found no known warning signs.", sitePage: { title: "Micah Okoh | Full-Stack Software Engineer & AI Systems Builder", opening: "Hey, I'm Micah" } }],
+    sources: [], advice: [], limitations: [],
+  }).join(" ");
+  assert.match(replies, /micahokoh\.cv is a site that calls itself “Micah Okoh \| Full-Stack Software Engineer & AI Systems Builder”/);
+  assert.match(replies, /didn’t find known warning signs/);
+  assert.doesNotMatch(replies, /not confirmed|couldn’t verify/i);
+});

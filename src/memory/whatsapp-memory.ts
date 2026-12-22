@@ -1,3 +1,5 @@
+import { groundedClaims } from "../agent/investigation";
+import { relatedNotes } from "./related-notes";
 import type { ToneProfile } from "@/style/tone";
 import "server-only";
 
@@ -139,7 +141,8 @@ export class WhatsAppChatMemory {
           at: String(row.created_at),
           submission: String(row.original_submission ?? "").slice(0, 2_000),
           summary: response?.summary ?? "",
-          claims: (response?.claims ?? []).slice(0, 3).map((claim) => ({ claim: claim.claim, finding: claim.finding, explanation: claim.explanation })),
+          // Only claims the checked message actually made: older checks could hold claims a model invented.
+          claims: groundedCaseClaims(response?.claims ?? [], String(row.original_submission ?? ""), (response?.links ?? []).map((link) => link.url)).slice(0, 3).map((claim) => ({ claim: claim.claim, finding: claim.finding, explanation: claim.explanation })),
           links: (response?.links ?? []).slice(0, 3).map((link) => ({ url: link.url, risk: link.risk, summary: link.summary, cleanChecks: link.cleanChecks ?? [] })),
           advice: (response?.advice ?? []).slice(0, 4),
           sources: (response?.sources ?? []).slice(0, 4).map((source) => ({ title: source.title || source.domain || source.url, url: source.url })),
@@ -346,11 +349,8 @@ async function loadLinkedAccount(db: AdminClient, chatUserId: string): Promise<L
   };
 }
 
-/** Memories found by meaning that aren't already in the fact list (facts, group notes, checks), short. */
-function relatedNotes(found: Array<{ type: string; content: string; label: string; createdAt: string }>, known: string[]): string[] {
-  const seen = new Set(known.map((fact) => fact.toLowerCase()));
-  return found
-    .filter((item) => item.content && !seen.has(item.content.toLowerCase()))
-    .slice(0, 6)
-    .map((item) => `${item.createdAt.slice(0, 10)} ${item.type === "conversation" ? "(chat)" : item.type === "preference" ? "" : `(${item.label})`} ${item.content.replace(/\s+/g, " ").slice(0, 300)}`.replace(/\s+/g, " ").trim());
+
+function groundedCaseClaims<T extends { claim: string }>(claims: T[], submission: string, urls: string[]): T[] {
+  const kept = new Set(groundedClaims(claims.map((claim) => claim.claim), submission, urls));
+  return claims.filter((claim) => kept.has(claim.claim));
 }

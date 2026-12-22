@@ -851,3 +851,18 @@ test("what the checker couldn't do is never reported as a warning sign", async (
   for (const gap of ["We couldn't run the usual safety checks on it", "Couldn't tell how old the site is", "Domain age information unavailable", "The page could not be opened", "Threat-intelligence checks were unavailable"]) assert.equal(isCheckGapIndicator(gap), true, gap);
   for (const warning of ["The site uses CBN's name but is not CBN's website", "The page asks for your BVN and card PIN", "The domain was registered 3 days ago", "The link uses a URL shortener"]) assert.equal(isCheckGapIndicator(warning), false, warning);
 });
+
+test("claims the message never made are dropped, so a plain site gets a plain link check", async () => {
+  const { groundedClaims } = await import("./investigation");
+  const site = "Check the website https://micahokoh.cv — is it legitimate and safe, and who or what is it for";
+  assert.deepEqual(groundedClaims([
+    "Micah Okoh currently works as a Frontend Engineer at Eden Life.",
+    "Micah Okoh previously held the position of Frontend Engineer at Risevest.",
+    "Micah Okoh developed \"The Great Gatsby\" interactive web experience.",
+  ], site), []);
+  assert.deepEqual(groundedClaims(["The Federal Government is paying N30,000 to every youth."], "FG is paying N30,000 to every youth through npower-relief.online"), ["The Federal Government is paying N30,000 to every youth."]);
+  assert.deepEqual(groundedClaims(["CBN is giving everyone a N50,000 grant.", "MTN is giving free 10GB data."], "they say CBN is giving everyone N50k grant. Also MTN is giving free 10GB at mtn-free-data.top").length, 2);
+  assert.deepEqual(groundedClaims(["Shell Nigeria is recruiting graduate trainees for 2027."], "Shell Nigeria graduate trainee 2027, apply now"), ["Shell Nigeria is recruiting graduate trainees for 2027."]);
+  // No link and nothing grounded: keep the list rather than check nothing.
+  assert.deepEqual(groundedClaims(["Bananas cure malaria."], "my aunty said banana fit cure malaria"), ["Bananas cure malaria."]);
+});

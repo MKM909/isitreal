@@ -143,7 +143,7 @@ export function collectHttpUrls(text: string): string[] {
 export function formatInvestigationReply(result: {
   summary: string;
   claims: Array<{ claim: string; finding: string; explanation: string; confidence: { level: string; score?: number } }>;
-  links: Array<{ url: string; risk: string; summary: string; destinationStatus?: number; officialOrganization?: string; rootDomain?: string; parentSiteReferencesLink?: boolean }>;
+  links: Array<{ url: string; risk: string; summary: string; destinationStatus?: number; officialOrganization?: string; rootDomain?: string; parentSiteReferencesLink?: boolean; sitePage?: { title: string; opening: string } }>;
   sources: Array<{ title?: string; domain?: string; url: string }>;
   advice: string[];
   limitations: string[];
@@ -157,6 +157,10 @@ export function formatInvestigationReply(result: {
     const summary = sentence(link.summary.slice(0, result.links.length > 3 ? 180 : 1_000));
     const official = link.officialOrganization ? `This is on an official ${link.officialOrganization} website. ` : "";
     const referenced = link.parentSiteReferencesLink && link.rootDomain ? `The main ${link.rootDomain} website links to this page. ` : "";
+    if (link.risk === "no_known_warning_signs" && link.sitePage?.title) {
+      findingParts.push(`${host} is a site that calls itself “${shortenAtWord(link.sitePage.title, 90)}”. ${official}${referenced}${linkRiskMessage(link.risk, host)}`);
+      return;
+    }
     findingParts.push(official + referenced + (summary ? finding + " " + summary : finding));
   };
   urgentLinks.slice(0, 8).forEach(appendLinkFinding);

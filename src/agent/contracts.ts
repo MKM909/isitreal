@@ -58,6 +58,7 @@ export interface InvestigatorResult {
   /** Independent threat checks for a link (threat lists, domain age, impersonation). */
   threatIntel?: { blocklisted: boolean; cleanChecks: string[]; unavailableChecks?: string[]; officialOrganization?: string };
   destinationStatus?: number;
+  sitePage?: { title: string; opening: string };
   rootDomain?: string;
   parentSiteReferencesLink?: boolean;
 }
@@ -102,6 +103,8 @@ export interface LinkAssessment {
   cleanChecks?: string[];
   /** HTTP status returned by the exact submitted page, when available. */
   destinationStatus?: number;
+  /** The fetched page's own title and opening text: what the site says it is. Not verified. */
+  sitePage?: { title: string; opening: string };
   /** First-party organisation identity established from the registered domain. */
   officialOrganization?: string;
   rootDomain?: string;

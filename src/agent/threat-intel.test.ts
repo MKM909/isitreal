@@ -62,3 +62,10 @@ test("recognizes Claude first-party domains without accepting lookalike subdomai
   assert.equal(lookalike.officialOrganization, undefined);
   assert.ok(lookalike.warnings.some((warning) => /not that organisation's official website/i.test(warning)));
 });
+
+test("a few months old is just the site's age, not a warning", async () => {
+  delete process.env.GOOGLE_SAFE_BROWSING_API_KEY;
+  const result = await checkThreatIntel("https://someones-portfolio.site", { fetchImpl: fakeFetch({ status: 200, registered: "2026-06-19T00:00:00Z" }), now: () => NOW });
+  assert.equal(result.warnings.length, 0);
+  assert.ok(result.cleanChecks.some((check) => /existed for about 6 months/.test(check)));
+});
