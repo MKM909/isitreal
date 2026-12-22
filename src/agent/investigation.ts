@@ -1,4 +1,4 @@
-import { HIDDEN_INJECTION_INDICATOR, UNTRUSTED_CONTENT_RULE, VISIBLE_INJECTION_INDICATOR } from "./prompt-injection";
+import { HIDDEN_INJECTION_INDICATOR, LLMS_TXT_INJECTION_INDICATOR, UNTRUSTED_CONTENT_RULE, VISIBLE_INJECTION_INDICATOR } from "./prompt-injection";
 import { createModelClient } from "./model-client";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -734,7 +734,7 @@ async function runLinkRiskInvestigator(args: InvestigatorArgs & { url: string; t
     const llmsPage = await llmsTask;
     if (llmsPage) {
       llmsTxt = llmsPage.text.slice(0, 3_000);
-      indicators.push(...llmsPage.indicators.filter(isInjectionIndicator));
+      if (llmsPage.indicators.some(isInjectionIndicator)) indicators.push(LLMS_TXT_INJECTION_INDICATOR);
     }
     // A nested app or campaign path can be gone while its parent company is still operating.
     // Check the registered root website separately to establish who operates the subdomain.
@@ -1580,5 +1580,5 @@ function describeFetchedPage(page: { status: number; title?: string; text: strin
 }
 
 function isInjectionIndicator(indicator: string): boolean {
-  return indicator === HIDDEN_INJECTION_INDICATOR || indicator === VISIBLE_INJECTION_INDICATOR;
+  return indicator === HIDDEN_INJECTION_INDICATOR || indicator === VISIBLE_INJECTION_INDICATOR || indicator === LLMS_TXT_INJECTION_INDICATOR;
 }
