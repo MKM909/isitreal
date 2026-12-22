@@ -156,6 +156,7 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json(
       {
         action: decision.action, reply: decision.reply, claimToCheck: decision.claimToCheck, sticker: decision.sticker || undefined, react: decision.react || undefined,
+        to: isGroupChat && decision.to ? decision.to : undefined,
         // Their very first message to Ava: the bot follows the answer with what she can do.
         firstContact: !isGroupChat && loaded.turns.length === 0 && loaded.cases.length === 0 || undefined,
         // So the bot runs checks with the person's own region and language from the dashboard.

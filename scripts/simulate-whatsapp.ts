@@ -255,6 +255,41 @@ const scenarios: Scenario[] = [
     },
   },
   {
+    // Replays Buzz Support: Micah chats with Ava, then he and a friend swipe-reply to each other.
+    name: "between-others", chats: [G(5)],
+    run: async () => {
+      names.set(G(5), "Buzz Grp"); names.set(P(24), "Micah"); names.set(P(25), "Hardeymorlar");
+      const ids = new Map<string, WAMessage>();
+      const reply = (from: string, text: string, to: WAMessage, label: string) => {
+        const quoted = to.message?.conversation ?? to.message?.extendedTextMessage?.text ?? "";
+        const msg = {
+          key: { remoteJid: G(5), fromMe: false, id: `SIMIN${++inbound}${Date.now()}`, participant: from },
+          message: { extendedTextMessage: { text, contextInfo: { stanzaId: to.key.id, participant: to.key.participant, quotedMessage: quoted ? { conversation: quoted } : { stickerMessage: { url: "https://example.invalid/s.webp", mimetype: "image/webp" } } } } },
+          messageTimestamp: Math.floor(Date.now() / 1000), pushName: names.get(from),
+        } as unknown as WAMessage;
+        ids.set(label, msg);
+        return send(msg);
+      };
+      const m1 = send(groupMsg(G(5), P(24), "Ava, Forge is a different product I'm building 😅"));
+      ids.set("m1", m1);
+      await settle([G(5)], 8_000, 60_000);
+      const before = events.filter((event) => event.jid === G(5) && event.kind === "out").length;
+      const f1 = reply(P(25), "Nah you already have, how do you think you remember ademola secrets 😭", m1, "f1");
+      await wait(4_000);
+      const s1 = { key: { remoteJid: G(5), fromMe: false, id: `SIMIN${++inbound}${Date.now()}`, participant: P(25) }, message: { stickerMessage: { url: "https://example.invalid/s.webp", mimetype: "image/webp", fileSha256: Buffer.alloc(32), fileEncSha256: Buffer.alloc(32), mediaKey: Buffer.alloc(32) } }, messageTimestamp: Math.floor(Date.now() / 1000), pushName: "Hardeymorlar" } as unknown as WAMessage;
+      send(s1);
+      await wait(3_000);
+      reply(P(24), "You dey craze ohh 😏", s1, "m2");
+      await settle([G(5)], 10_000, 60_000);
+      const afterCraze = events.filter((event) => event.jid === G(5) && event.kind === "out").length;
+      reply(P(25), "Thank God ava doesn't save stickers like this", ids.get("m2")!, "f2");
+      await settle([G(5)], 10_000, 60_000);
+      const afterThank = events.filter((event) => event.jid === G(5) && event.kind === "out").length;
+      void f1;
+      console.log(`Replies to "You dey craze ohh" (meant for the friend): ${afterCraze - before}; to "Thank God ava doesn't save stickers" (about her, said to Micah): ${afterThank - afterCraze}`);
+    },
+  },
+  {
     name: "duplicates-and-burst", chats: [P(18)],
     run: async () => {
       names.set(P(18), "Burst");
@@ -318,7 +353,7 @@ async function main(): Promise<void> {
   // Forget every simulated chat again (memory, reminders, Status audience).
   const token = process.env.INVESTIGATION_API_TOKEN ?? "";
   const api = process.env.INVESTIGATION_API_URL ?? "http://localhost:3000";
-  const jids = [...new Set(run.flatMap((s) => s.chats).concat([P(15), P(16), P(17), P(20), P(21), P(22), P(23)]))];
+  const jids = [...new Set(run.flatMap((s) => s.chats).concat([P(15), P(16), P(17), P(20), P(21), P(22), P(23), P(24), P(25)]))];
   for (const chatId of jids) {
     await fetch(`${api}/api/whatsapp/forget`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ chatId }) }).catch(() => undefined);
   }
