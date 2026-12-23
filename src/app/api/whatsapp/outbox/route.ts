@@ -9,7 +9,9 @@ import { composeOneOffMessage } from "@/whatsapp/conversation";
 
 const requestSchema = z.object({
   /** The memory owner of the one chat this message is for: the only chat it can go to. */
-  ownerUserId: z.string().uuid(),
+  ownerUserId: z.string().uuid().optional(),
+  /** Or the exact private chat (someone who may be new to Ava, e.g. a message lost in an outage). */
+  chatJid: z.string().regex(/^\d{6,20}@(?:lid|s\.whatsapp\.net)$/).optional(),
   brief: z.string().trim().min(20).max(1_500),
   /** Text Ava's model already wrote and the team approved word for word; sent as it is. */
   text: z.string().trim().min(20).max(700).optional(),
@@ -27,9 +29,13 @@ export const runtime = "nodejs";
 export async function POST(request: Request): Promise<Response> {
   const body = await parseServiceRequest(request, requestSchema, 400_000);
   if (body instanceof Response) return body;
-  const owners = await chatOwners(body.jids);
-  if (!owners) return serviceApiError("LOOKUP_FAILED", "Chats could not be matched.", 502);
-  const jid = owners.get(body.ownerUserId);
+  let jid: string | undefined;
+  if (body.chatJid) jid = body.chatJid;
+  else if (body.ownerUserId) {
+    const owners = await chatOwners(body.jids);
+    if (!owners) return serviceApiError("LOOKUP_FAILED", "Chats could not be matched.", 502);
+    jid = owners.get(body.ownerUserId);
+  }
   if (!jid) return serviceApiError("NOT_FOUND", "That chat isn't one the bot can see right now.", 404);
   try {
     const memory = await WhatsAppChatMemory.open(jid);

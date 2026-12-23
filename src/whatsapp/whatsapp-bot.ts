@@ -2327,11 +2327,11 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     if (!sessionStore || outboxBusy || isQuietHours()) return;
     outboxBusy = true;
     try {
-      const queue = await sessionStore.read("outbox-once").catch(() => null) as Array<{ id: string; ownerUserId: string; brief: string; text?: string; createdAt: string; groupOnly?: boolean; attempts?: number }> | null;
+      const queue = await sessionStore.read("outbox-once").catch(() => null) as Array<{ id: string; ownerUserId?: string; chatJid?: string; brief: string; text?: string; createdAt: string; groupOnly?: boolean; attempts?: number }> | null;
       if (!Array.isArray(queue) || !queue.length) return;
       const [entry, ...rest] = queue;
       await sessionStore.writeMany([["outbox-once", rest.length ? rest : null]]);
-      if (!entry?.ownerUserId || !entry.brief || Date.now() - Date.parse(entry.createdAt) > 24 * 60 * 60_000) {
+      if ((!entry?.ownerUserId && !entry?.chatJid) || !entry.brief || Date.now() - Date.parse(entry.createdAt) > 24 * 60 * 60_000) {
         console.warn("Dropped an expired or malformed one-off message.");
         return;
       }
@@ -2339,7 +2339,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       if (!entry.groupOnly) chats.push(...(await sessionStore.keysWithPrefix("session-").catch(() => [] as string[])).map((key) => key.slice("session-".length)).filter((id) => id.includes("@")));
       let composed: { jid: string; text: string };
       try {
-        composed = await callServiceApi<{ jid: string; text: string }>(apiUrl, apiToken, "/api/whatsapp/outbox", { ownerUserId: entry.ownerUserId, brief: entry.brief, ...(entry.text ? { text: entry.text } : {}), jids: [...new Set(chats)].slice(0, 5_000) }, 90_000);
+        composed = await callServiceApi<{ jid: string; text: string }>(apiUrl, apiToken, "/api/whatsapp/outbox", { ...(entry.ownerUserId ? { ownerUserId: entry.ownerUserId } : {}), ...(entry.chatJid ? { chatJid: entry.chatJid } : {}), brief: entry.brief, ...(entry.text ? { text: entry.text } : {}), jids: [...new Set(chats)].slice(0, 5_000) }, 90_000);
       } catch (error) {
         // Nothing was sent: put it back for another try, at most three in all.
         const attempts = (entry.attempts ?? 0) + 1;
