@@ -2467,6 +2467,15 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     const acquired = await lease.acquire(() => stopping, (line) => console.log(line));
     if (acquired) console.log("This instance now owns the WhatsApp session.");
   }
+  // Heartbeat: how many messages came in, every 30 minutes, so a silent outage shows in the logs.
+  const inboundTally = new Map<string, number>();
+  setInterval(() => {
+    const total = [...inboundTally.values()].reduce((sum, count) => sum + count, 0);
+    console.info(total
+      ? `Inbound in the last 30 minutes: ${[...inboundTally].map(([kind, count]) => `${count} ${kind}`).join(", ")}.`
+      : "Inbound in the last 30 minutes: none.");
+    inboundTally.clear();
+  }, 30 * 60_000).unref?.();
   let reconnectDelay = 1_000;
   while (!stopping) {
     const { state, saveCreds } = sessionStore ? await useSupabaseAuthState(sessionStore) : await useMultiFileAuthState(authDirectory);
@@ -2483,11 +2492,29 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       logger: pino({ level: "silent" }),
       markOnlineOnConnect: true,
       syncFullHistory: false,
+      // Ava never uses WhatsApp's history sync. With it on, Baileys holds every incoming event until an
+      // app-state sync finishes, and when that sync fails (this device's app-state key is missing)
+      // nothing is ever released: she looks connected but receives no messages at all.
+      shouldSyncHistoryMessage: () => false,
       getMessage: async (key) => (key.id ? sentMessages.get(key.id) : undefined),
       msgRetryCounterCache,
     });
     activeSocket = socket;
     socket.ev.on("creds.update", saveCreds);
+    // Safety net: incoming events held back for over a minute are released by force, so a stuck
+    // sync can never again swallow messages silently.
+    let bufferedChecks = 0;
+    const bufferWatch = setInterval(() => {
+      if (activeSocket !== socket) { clearInterval(bufferWatch); return; }
+      const buffering = (socket.ev as { isBuffering?: () => boolean }).isBuffering?.() ?? false;
+      bufferedChecks = buffering ? bufferedChecks + 1 : 0;
+      if (bufferedChecks >= 2) {
+        console.warn("WhatsApp events were held back for over a minute; releasing them now.");
+        socket.ev.flush();
+        bufferedChecks = 0;
+      }
+    }, 30_000);
+    bufferWatch.unref?.();
     socket.ev.on("connection.update", (update) => {
       if (update.qr) {
         if (!qrPageNoticePrinted) {
@@ -2556,6 +2583,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     });
     socket.ev.on("messages.upsert", ({ type, messages }) => {
       for (const message of messages) if (message.key.fromMe) rememberSent(message);
+      for (const message of messages) {
+        if (message.key.fromMe) continue;
+        const from = message.key.remoteJid ?? "";
+        const kind = from === "status@broadcast" ? "status" : isGroupJid(from) ? "group" : "DM";
+        inboundTally.set(kind, (inboundTally.get(kind) ?? 0) + 1);
+      }
       // Messages WhatsApp delivered but Ava could not decrypt: count them by kind (never by number),
       // so lost DMs show up in the logs instead of silently vanishing.
       for (const message of messages) {
