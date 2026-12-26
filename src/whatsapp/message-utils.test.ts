@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { collectHttpUrls, formatInvestigationReply, limitWhatsAppText, parseWhatsAppMessageContent, quoteSourceMessage, splitBubbles } from "./message-utils";
+import { collectHttpUrls, findAudioMessage, transcriptMessages, TRANSCRIPT_REQUEST, formatInvestigationReply, limitWhatsAppText, parseWhatsAppMessageContent, quoteSourceMessage, splitBubbles } from "./message-utils";
 
 test("extracts plain, extended, captioned, and ephemeral message text", () => {
   assert.deepEqual(parseWhatsAppMessageContent({ conversation: " hello " }), { text: "hello", isImage: false });
@@ -173,4 +173,23 @@ test("the fallback says what an ordinary site is instead of 'not confirmed'", ()
   assert.match(replies, /micahokoh\.cv is a site that calls itself “Micah Okoh \| Full-Stack Software Engineer & AI Systems Builder”/);
   assert.match(replies, /didn’t find known warning signs/);
   assert.doesNotMatch(replies, /not confirmed|couldn’t verify/i);
+});
+
+test("recognises forwarded voice notes, with or without the voice-note mark", () => {
+  const plain = findAudioMessage({ ephemeralMessage: { message: { audioMessage: { mimetype: "audio/mp4", seconds: 12, contextInfo: { isForwarded: true, forwardingScore: 1 } } } } });
+  assert.deepEqual(plain, { mimeType: "audio/mp4", seconds: 12, voiceNote: false, forwarded: true });
+  assert.equal(findAudioMessage({ audioMessage: { ptt: true } })?.forwarded, false);
+});
+
+test("spots a request for the words of a voice note", () => {
+  for (const text of ["transcribe this", "Transcript please", "what is she saying?", "wetin he talk", "summarise it", "write it out"]) assert.ok(TRANSCRIPT_REQUEST.test(text), text);
+  for (const text of ["ok thanks", "lol", "I'm on my way"]) assert.ok(!TRANSCRIPT_REQUEST.test(text), text);
+});
+
+test("sends a long transcript in full, split at sentences", () => {
+  assert.deepEqual(transcriptMessages("Hello there."), ["Here's what it says:\n\nHello there."]);
+  const long = "This is one sentence. ".repeat(400).trim();
+  const parts = transcriptMessages(long);
+  assert.ok(parts.length > 1 && parts.every((part) => part.length < 3_100 && part.endsWith(".")));
+  assert.equal(parts.join(" ").replace("Here's what it says:\n\n", ""), long);
 });

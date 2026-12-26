@@ -49,7 +49,7 @@ test("drops what Whisper invents from silence and tidies filler words", () => {
 });
 
 test("finds voice notes inside WhatsApp message wrappers", () => {
-  assert.deepEqual(findAudioMessage({ audioMessage: { mimetype: "audio/ogg; codecs=opus", seconds: 12, ptt: true } }), { mimeType: "audio/ogg; codecs=opus", seconds: 12, voiceNote: true });
+  assert.deepEqual(findAudioMessage({ audioMessage: { mimetype: "audio/ogg; codecs=opus", seconds: 12, ptt: true } }), { mimeType: "audio/ogg; codecs=opus", seconds: 12, voiceNote: true, forwarded: false });
   assert.equal(findAudioMessage({ ephemeralMessage: { message: { audioMessage: { ptt: true } } } })?.voiceNote, true);
   assert.equal(findAudioMessage({ conversation: "hi" }), null);
 });

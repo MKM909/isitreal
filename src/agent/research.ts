@@ -9,7 +9,7 @@ import type { WebSearchHit } from "./web-search";
  */
 export interface ResearchDependencies {
   model: ModelGateway;
-  search: { search(query: string, options?: { maxResults?: number; signal?: AbortSignal }): Promise<WebSearchHit[]> };
+  search: { search(query: string, options?: { maxResults?: number; signal?: AbortSignal; hosted?: boolean }): Promise<WebSearchHit[]> };
   fetcher: { fetch(url: string, signal?: AbortSignal): Promise<FetchedPage> };
   now?: () => Date;
 }
@@ -40,8 +40,8 @@ export async function researchQuestion(
   const queries = buildResearchQueries(question, context.region || "Nigeria", wantsNumber);
 
   // 2. Search in parallel, each search time-boxed.
-  const hitLists = await Promise.all(queries.map((query) => dependencies.search
-    .search(query, { maxResults: 6, signal: AbortSignal.any([toolSignal, AbortSignal.timeout(BUDGET.searchMs)]) })
+  const hitLists = await Promise.all(queries.map((query, index) => dependencies.search
+    .search(query, { maxResults: 6, hosted: index === 0, signal: AbortSignal.any([toolSignal, AbortSignal.timeout(BUDGET.searchMs)]) })
     .catch(() => [] as WebSearchHit[])));
   const seen = new Set<string>();
   const hits: WebSearchHit[] = [];
@@ -105,7 +105,10 @@ export async function researchQuestion(
 export function buildResearchQueries(question: string, region = "Nigeria", wantsNumber = false): string[] {
   const base = question.trim()
     .replace(/^(?:(?:please|can you|could you)\s+)?(?:search|look up|find out about|check online for)\s+/i, "")
+    // "What is X?" searches better as just "X".
+    .replace(/^(?:what|who)(?:\s+(?:is|are|was|were)|['’]s)\s+(?:(?:a|an|the)\s+)?(?!(?:this|that|it)\b)/i, "")
     .replace(/\s+(?:for me|online|please)[?.!]*$/i, "")
+    .replace(/[?!.\s]+$/, "")
     .replace(/\s+/g, " ")
     .slice(0, 120);
   if (!base) return [question.trim().slice(0, 120) || region];

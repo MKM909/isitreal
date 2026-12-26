@@ -25,7 +25,8 @@ const contentSecurityPolicy = [
 
 const nextConfig: NextConfig = {
   // PDF page OCR uses this native addon at runtime; Turbopack cannot place its .node file in an ESM chunk.
-  serverExternalPackages: ["@napi-rs/canvas"],
+  // pdfjs-dist loads its worker file from beside itself, so bundling it breaks every PDF read.
+  serverExternalPackages: ["@napi-rs/canvas", "pdfjs-dist"],
   poweredByHeader: false,
   images: {
     remotePatterns: [{ protocol: "https", hostname: "res.cloudinary.com" }],

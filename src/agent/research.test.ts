@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { ModelJsonRequest } from "./model";
-import { fixMojibake, researchQuestion } from "./research";
+import { buildResearchQueries, fixMojibake, researchQuestion } from "./research";
 
 test("starts useful searches without spending a model call on query planning", async () => {
   const queries: string[] = [];
@@ -40,4 +40,10 @@ test("says so plainly when nothing could be found", async () => {
 test("repairs garbled currency signs in page titles", () => {
   assert.equal(fixMojibake("Relief Support of â‚¦50,000"), "Relief Support of ₦50,000");
   assert.equal(fixMojibake("Plain ₦50,000 title"), "Plain ₦50,000 title");
+});
+
+test("searches for the subject of a question, not the question words", () => {
+  assert.deepEqual(buildResearchQueries("What is ILM Nexus?"), ["ILM Nexus", "ILM Nexus Nigeria"]);
+  assert.equal(buildResearchQueries("who is the new CBN governor?")[0], "new CBN governor");
+  assert.equal(buildResearchQueries("Is Moniepoint a real bank?")[0], "Is Moniepoint a real bank");
 });

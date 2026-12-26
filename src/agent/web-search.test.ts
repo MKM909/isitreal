@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseBingHtml, parseGoogleNewsRss, relevantHits, WebSearchService } from "./web-search";
+import { parseBingHtml, parseGoogleNewsRss, parseGroqSearch, relevantHits, WebSearchService } from "./web-search";
 
 test("uses Brave when configured and discards malformed or duplicate results", async () => {
   const requests: URL[] = [];
@@ -205,4 +205,52 @@ test("parses Google News search results with the publisher and date", () => {
   assert.equal(hits[0]?.title, "CBN Governor Cardoso speaks - Premium Times");
   assert.match(hits[0]?.description ?? "", /^Published 2026-12-14/);
   assert.equal(hits[0]?.provider, "news");
+});
+
+const hit = (title: string, url: string, description = "") => ({ title, url, description, provider: "bing" as const });
+
+test("question words and 'legit' don't disqualify the right result", () => {
+  const site = hit("Moniepoint Inc.", "https://moniepoint.com/");
+  assert.equal(relevantHits("What is Moniepoint?", [site]).length, 1);
+  assert.equal(relevantHits("Is Moniepoint legit?", [site]).length, 1);
+  assert.equal(relevantHits("What is Moniepoint?", [hit("YouTube", "https://www.youtube.com/")]).length, 0);
+});
+
+test("a short name must start a word, so ILM does not match film", () => {
+  const kept = relevantHits("What is ILM Nexus?", [
+    hit("Star Trek Generations", "https://en.wikipedia.org/wiki/Star_Trek_Generations", "A film in which the Nexus appears"),
+    hit("Ilm Nexus", "https://ilmnexus.tech/"),
+  ]);
+  assert.deepEqual(kept.map((entry) => entry.url), ["https://ilmnexus.tech/"]);
+});
+
+const groqReply = { choices: [{ message: { content: "ignored", executed_tools: [
+  { type: "browser_search", search_results: { results: [{ title: "Ilm Nexus", url: "https://ilmnexus.tech/", content: "" }, { title: "Bad", url: "javascript:alert(1)", content: "" }] } },
+  { type: "browser.open", output: "L0: \nL1: URL: https://ilmnexus.tech/\nL2: ILM Nexus teaches digital skills." },
+] } }] };
+
+test("reads Groq's result list and opened page, not the model's own answer", () => {
+  assert.deepEqual(parseGroqSearch(groqReply, 6), [{ title: "Ilm Nexus", url: "https://ilmnexus.tech/", description: "ILM Nexus teaches digital skills.", provider: "groq" }]);
+  assert.deepEqual(parseGroqSearch({ error: "x" }, 6), []);
+});
+
+test("hosted search is opt-in and moves to the next model when one is rate limited", async () => {
+  const models: string[] = [];
+  const service = new WebSearchService({
+    disableBing: true, braveApiKey: "", groqApiKey: "test-groq-key", duckDuckGoMinIntervalMs: 0,
+    fetchImpl: async (input, init) => {
+      if (new URL(String(input)).hostname !== "api.groq.com") return new Response("", { status: 403 });
+      const model = (JSON.parse(String(init?.body)) as { model: string }).model;
+      models.push(model);
+      return model === "openai/gpt-oss-20b" ? new Response("{}", { status: 429, headers: { "retry-after": "600" } }) : new Response(JSON.stringify(groqReply));
+    },
+  });
+  const quiet = console.warn; console.warn = () => undefined;
+  try {
+    assert.equal((await service.search("ILM Nexus", { hosted: true }))[0]?.provider, "groq");
+    await service.search("ILM Nexus Academy", { hosted: true });
+    assert.deepEqual(models, ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "openai/gpt-oss-120b"]);
+    await assert.rejects(service.search("ILM Nexus"));
+    assert.equal(models.length, 3, "ordinary searches must not spend the allowance");
+  } finally { console.warn = quiet; }
 });

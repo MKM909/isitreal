@@ -115,15 +115,17 @@ export function findMediaMessage(input: unknown): { kind: "image" | "document" |
 export const SAVE_REQUEST = /\b(?:save|keep|store|hold)\b.{0,40}\b(?:this|it|that|for me|pic|picture|photo|file|doc|document|video)\b|^\s*(?:save|keep|store)\b/i;
 
 /** A voice note or audio file in the message (inside any wrapper), or null. */
-export function findAudioMessage(input: unknown): { mimeType: string; seconds: number; voiceNote: boolean } | null {
+export function findAudioMessage(input: unknown): { mimeType: string; seconds: number; voiceNote: boolean; forwarded: boolean } | null {
   let content = asRecord(input);
   for (let depth = 0; depth < 5; depth += 1) {
     const audio = asRecord(content.audioMessage);
     if (content.audioMessage) {
+      const context = asRecord(audio.contextInfo);
       return {
         mimeType: typeof audio.mimetype === "string" && /^audio\//i.test(audio.mimetype) ? audio.mimetype : "audio/ogg",
         seconds: typeof audio.seconds === "number" ? audio.seconds : 0,
         voiceNote: audio.ptt === true,
+        forwarded: context.isForwarded === true || Number(context.forwardingScore ?? 0) > 0,
       };
     }
     const wrapped = [content.ephemeralMessage, content.viewOnceMessage, content.viewOnceMessageV2, content.viewOnceMessageV2Extension]
@@ -133,6 +135,24 @@ export function findAudioMessage(input: unknown): { mimeType: string; seconds: n
     content = asRecord(wrapped);
   }
   return null;
+}
+
+/** They are asking what a voice note or audio says ("transcribe this", "what is she saying?"). */
+export const TRANSCRIPT_REQUEST = /\btranscri(?:be|pt|ption|bing)\b|\b(?:what|wetin)\b.{0,40}\b(?:say|says|said|saying|talk|talking)\b|\b(?:write|type) (?:it|this|that) (?:out|down)\b|\b(?:summari[sz]e|summary|listen)\b/i;
+
+/** The written-out words of a voice note, in messages short enough to read on a phone. */
+export function transcriptMessages(transcript: string, maxChars = 3_000): string[] {
+  const parts: string[] = [];
+  let rest = transcript.trim();
+  while (rest.length > maxChars) {
+    const window = rest.slice(0, maxChars);
+    const sentence = Math.max(window.lastIndexOf(". "), window.lastIndexOf("? "), window.lastIndexOf("! ")) + 1;
+    const cut = sentence > maxChars / 2 ? sentence : window.lastIndexOf(" ") > 0 ? window.lastIndexOf(" ") : maxChars;
+    parts.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) parts.push(rest);
+  return parts.map((part, index) => index === 0 ? `Here's what it says:\n\n${part}` : part);
 }
 
 export function collectHttpUrls(text: string): string[] {

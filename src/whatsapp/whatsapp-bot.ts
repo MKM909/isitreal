@@ -7,8 +7,9 @@ import { loadEnvConfig } from "@next/env";
 import pino from "pino";
 
 import type { InvestigationResponse } from "@/agent/contracts";
-import { avaLikeFirstName, createGroupLoopGuard, isGroupFollowUp, mistypesAvaName, nameMatchScore, collectHttpUrls, findAudioMessage, findContacts, findMediaMessage, findStickerMessage, formatInvestigationReply, hasUserContent, limitWhatsAppText, mentionsAvaByName, parseWhatsAppMessageContent, quoteSourceMessage, splitBubbles } from "./message-utils";
+import { avaLikeFirstName, createGroupLoopGuard, isGroupFollowUp, mistypesAvaName, nameMatchScore, collectHttpUrls, findAudioMessage, findContacts, findMediaMessage, findStickerMessage, formatInvestigationReply, hasUserContent, limitWhatsAppText, mentionsAvaByName, parseWhatsAppMessageContent, quoteSourceMessage, splitBubbles, transcriptMessages, TRANSCRIPT_REQUEST } from "./message-utils";
 import { waitForConnectionClose } from "./connection-lifecycle";
+import { createStanzaGuard, type GuardedSocket } from "./stanza-guard";
 import { createProgressMessageSelector, INITIAL_INVESTIGATION_ACKNOWLEDGEMENT, plainProgressStage } from "./progress-messages";
 import { createWhatsAppQrPage, createWhatsAppQrStatusPage } from "./qr-html";
 import qrcodeTerminal from "qrcode-terminal";
@@ -802,7 +803,7 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     const result = await callServiceApi<{ text: string }>(apiUrl, apiToken, "/api/whatsapp/voice", {
       audioBase64: bytes.toString("base64"),
       mimeType: (info?.mimeType ?? "audio/ogg").slice(0, 80),
-    });
+    }, 75_000);
     return result.text ?? "";
   };
 
@@ -1323,7 +1324,12 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       return sendText(socket, jid, reply, replyQuote ?? message);
     };
     const imageSource = group ? group.image : (parsed.isImage ? message : undefined);
-    const audioSource = group ? group.audio : (ownAudio?.voiceNote ? message : undefined);
+    const replyContext = group ? null : getMessageContext(message.message);
+    // A forwarded voice note can arrive marked as plain audio, so any audio is listened to. Replying to
+    // an earlier voice note ("transcribe this") brings that one along.
+    const quotedAudio = !group && !ownAudio && parsed.text && replyContext?.quotedMessage && findAudioMessage(replyContext.quotedMessage)
+      ? { key: { ...message.key, id: replyContext.quotedId ?? undefined }, message: replyContext.quotedMessage } as WAMessage : undefined;
+    const audioSource = group ? group.audio : (ownAudio ? message : quotedAudio);
     const ownMedia = group ? (group.document ? findMediaMessage(group.document.message) : null) : findMediaMessage(message.message);
     if (ownMedia && !ownMedia.voiceNote) {
       const mediaMessage = group?.document ?? message;
@@ -1336,7 +1342,6 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
     const stickerNote = findStickerMessage(message.message) && (!group || group.sticker)
       ? (await learnSticker(socket, message).catch(() => null)) ?? "a sticker" : null;
     const contactCards = !group ? findContacts(message.message) : [];
-    const replyContext = group ? null : getMessageContext(message.message);
     if (!parsed.text && !imageSource && !audioSource && !fileOnly && !stickerNote && !contactCards.length) {
       if (!group) await say("I couldn't read that message on my side. Could you send it again as text, a picture, or a file?");
       return directHandled ? "complete" : "retry";
@@ -1635,19 +1640,39 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
             // Voice note: transcribe it (Groq Whisper, like the Forge harness's dictation), then
             // handle it like a typed message. In a group, it is the quoted note being asked about.
             const transcript = await transcribeVoiceNote(socket, audioSource).catch((error: unknown) => error instanceof Error ? error : new Error("failed"));
-            if (transcript instanceof Error) {
+            if (transcript instanceof Error) console.warn(`A WhatsApp voice note could not be transcribed: ${transcript.message.slice(0, 160)}`);
+            const askedForWords = TRANSCRIPT_REQUEST.test(parsed.text ?? "");
+            const plainAudio = Boolean(ownAudio && !ownAudio.voiceNote);
+            if (quotedAudio && !askedForWords && (!transcript || transcript instanceof Error)) {
+              // They only replied to an old voice note: their own words still deserve an answer.
+            } else if (plainAudio && (!transcript || transcript instanceof Error)) {
+              // A song or a long recording: offer to keep it, as for any other file.
+              await say(transcript instanceof Error && transcript.message !== "too long"
+                ? "Sorry, I couldn't listen to that audio just now. Could you send it again? I can also keep it for you if you want."
+                : transcript ? "That one is too long for me to write out. Want me to keep it for you?"
+                  : "I couldn't hear any words in that audio. Want me to keep it for you?");
+              return;
+            } else if (transcript instanceof Error) {
               await say(transcript.message === "too long"
                 ? "That voice note is a bit too long for me. Could you send a shorter one, or type it out?"
                 : "Sorry, I couldn't make out that voice note. Could you send it again, or type it out?");
               return;
-            }
-            if (!transcript) {
+            } else if (!transcript) {
               await say("I couldn't hear any words in that voice note. Could you try again, or type it?");
               return;
             }
-            text = group
-              ? `${text}\n\nThe voice note they are asking about says:\n"${transcript.slice(0, 3_000)}"`.slice(0, 8_000)
-              : `[Voice note they sent, transcribed]\n${transcript}`.slice(0, 8_000);
+            if (typeof transcript === "string" && transcript) {
+              // Someone else's words (forwarded), or they asked for them: send the transcript itself,
+              // then let the conversation add the gist or a scam warning.
+              const sendWords = !group && (quotedAudio ? askedForWords : Boolean(ownAudio?.forwarded) || plainAudio);
+              if (sendWords) for (const part of transcriptMessages(transcript)) await say(part);
+              const sentNote = sendWords ? " You have already sent them the full transcript, so don't repeat it: add only the gist, anything they need to do, and any scam warning." : "";
+              text = group
+                ? `${text}\n\nThe voice note they are asking about says:\n"${transcript.slice(0, 3_000)}"`.slice(0, 8_000)
+                : quotedAudio
+                  ? `${text}\n\n[The voice note they are replying to, transcribed.${sentNote}]\n"${transcript}"`.slice(0, 8_000)
+                  : `[${sendWords ? "Voice note they forwarded" : "Voice note they sent"}, transcribed.${sentNote}]\n${transcript}`.slice(0, 8_000);
+            }
           }
           const lateMinutes = Math.floor(ageMs(message) / 60_000);
           if (lateMinutes >= 3 && text) text = `[Sent ${lateMinutes >= 120 ? `about ${Math.round(lateMinutes / 60)} hours` : `${lateMinutes} minutes`} ago, while you were offline. Start with a short, natural sorry for the late reply, then help.]\n${text}`;
@@ -2469,12 +2494,15 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
   }
   // Heartbeat: how many messages came in, every 30 minutes, so a silent outage shows in the logs.
   const inboundTally = new Map<string, number>();
+  const stanzaGuard = createStanzaGuard(msgRetryCounterCache);
   setInterval(() => {
     const total = [...inboundTally.values()].reduce((sum, count) => sum + count, 0);
     console.info(total
       ? `Inbound in the last 30 minutes: ${[...inboundTally].map(([kind, count]) => `${count} ${kind}`).join(", ")}.`
       : "Inbound in the last 30 minutes: none.");
     inboundTally.clear();
+    const { statusAcks, failedAcks } = stanzaGuard.takeStats();
+    if (statusAcks || failedAcks) console.info(`Acknowledged ${statusAcks} Status post(s) so WhatsApp keeps delivering${failedAcks ? `; ${failedAcks} acknowledgement(s) could not be sent` : ""}.`);
   }, 30 * 60_000).unref?.();
   let reconnectDelay = 1_000;
   while (!stopping) {
@@ -2497,8 +2525,9 @@ export async function startWhatsAppBot(options: WhatsAppBotOptions = {}): Promis
       // nothing is ever released: she looks connected but receives no messages at all.
       shouldSyncHistoryMessage: () => false,
       getMessage: async (key) => (key.id ? sentMessages.get(key.id) : undefined),
-      msgRetryCounterCache,
+      msgRetryCounterCache: stanzaGuard.retryCache,
     });
+    stanzaGuard.attach(socket as unknown as GuardedSocket);
     activeSocket = socket;
     socket.ev.on("creds.update", saveCreds);
     // Safety net: incoming events held back for over a minute are released by force, so a stuck

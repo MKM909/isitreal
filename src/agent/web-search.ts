@@ -1,6 +1,6 @@
 import { findElements, getAttribute, getText, hasClass, parseHtml } from "./html";
 
-export type SearchProvider = "brave" | "bing" | "duckduckgo" | "site" | "news" | "wikipedia";
+export type SearchProvider = "brave" | "groq" | "bing" | "duckduckgo" | "site" | "news" | "wikipedia";
 
 export interface WebSearchHit {
   title: string;
@@ -12,7 +12,12 @@ export interface WebSearchHit {
 export interface WebSearchOptions {
   maxResults?: number;
   signal?: AbortSignal;
+  /** Also use Groq's hosted search. Its daily allowance is small, so only for questions a person asked. */
+  hosted?: boolean;
 }
+
+/** Each model has its own daily allowance, so the second takes over when the first runs out. */
+const GROQ_SEARCH_MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"];
 
 export class WebSearchError extends Error {
   constructor(message: string) {
@@ -38,10 +43,12 @@ export class WebSearchService {
   private bingFailures = 0;
   private bingUnavailableUntil = 0;
   private braveNext = 0;
+  private readonly groqRestUntil = new Map<string, number>();
 
   constructor(
     private readonly options: {
       braveApiKey?: string;
+      groqApiKey?: string;
       fetchImpl?: typeof fetch;
       now?: () => number;
       sleep?: (milliseconds: number) => Promise<void>;
@@ -58,7 +65,7 @@ export class WebSearchService {
     throwIfAborted(options.signal);
     const normalizedQuery = normalizeQuery(query);
     const maxResults = Math.min(10, Math.max(1, Math.floor(options.maxResults ?? 10)));
-    const key = `${normalizedQuery}\u0000${maxResults}`;
+    const key = `${normalizedQuery}\u0000${maxResults}${options.hosted ? "\u0000hosted" : ""}`;
     const now = this.options.now ?? Date.now;
     const cached = this.cache.get(key);
     if (cached && now() - cached.createdAt <= (this.options.cacheTtlMs ?? 1_800_000)) {
@@ -67,7 +74,7 @@ export class WebSearchService {
 
     // An investigation's cancellation must not abort a coalesced request for another caller.
     if (options.signal) {
-      const results = await this.searchUncached(normalizedQuery, maxResults, options.signal);
+      const results = await this.searchUncached(normalizedQuery, maxResults, options.signal, options.hosted);
       this.cache.set(key, { results, createdAt: now() });
       return results;
     }
@@ -75,7 +82,7 @@ export class WebSearchService {
     const pending = this.inFlight.get(key);
     if (pending) return pending;
 
-    const search = this.searchUncached(normalizedQuery, maxResults)
+    const search = this.searchUncached(normalizedQuery, maxResults, undefined, options.hosted)
       .then((results) => {
         this.cache.set(key, { results, createdAt: now() });
         return results;
@@ -85,9 +92,9 @@ export class WebSearchService {
     return search;
   }
 
-  private async searchUncached(query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
+  private async searchUncached(query: string, maxResults: number, signal?: AbortSignal, hosted = false): Promise<WebSearchHit[]> {
     throwIfAborted(signal);
-    if (this.options.disableBing) return this.searchEngines(query, maxResults, signal);
+    if (this.options.disableBing) return this.searchEngines(query, maxResults, signal, hosted);
     // Several free sources at once, because each one alone gets throttled, especially from cloud
     // servers (Bing serves filler and DuckDuckGo blocks data-centre IPs): the search engines,
     // Google News' RSS feed and Wikipedia (neither blocks servers), and Nigerian fact-checkers'
@@ -95,7 +102,7 @@ export class WebSearchService {
     const sites = directSearchSites(query);
     const [direct, engines, news, wiki] = await Promise.all([
       sites.length ? this.searchWordPressSites(sites, query, maxResults, signal).catch(() => [] as WebSearchHit[]) : Promise.resolve([] as WebSearchHit[]),
-      this.searchEngines(query, maxResults, signal).catch((error: unknown) => error),
+      this.searchEngines(query, maxResults, signal, hosted).catch((error: unknown) => error),
       this.searchGoogleNews(query, maxResults, signal).catch(() => [] as WebSearchHit[]),
       /\bsite:/i.test(query) ? Promise.resolve([] as WebSearchHit[]) : this.searchWikipedia(query, signal).then((hits) => relevantHits(query, hits)).catch(() => [] as WebSearchHit[]),
     ]);
@@ -169,7 +176,7 @@ export class WebSearchService {
     return relevantHits(query, perSite.flat()).slice(0, maxResults);
   }
 
-  private async searchEngines(query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
+  private async searchEngines(query: string, maxResults: number, signal?: AbortSignal, hosted = false): Promise<WebSearchHit[]> {
     throwIfAborted(signal);
     const braveKeys = this.options.braveApiKey !== undefined
       ? parseBraveKeys(this.options.braveApiKey)
@@ -187,6 +194,11 @@ export class WebSearchService {
           // Try another configured key before falling back to public search providers.
         }
       }
+    }
+
+    if (hosted) {
+      const results = relevantHits(query, await this.searchGroq(query, maxResults, signal));
+      if (results.length) return results;
     }
 
     if (!this.options.disableBing) {
@@ -303,6 +315,47 @@ export class WebSearchService {
       }),
       maxResults,
     );
+  }
+
+  /**
+   * Groq's built-in browser search. Bing serves filler to scrapers and DuckDuckGo blocks cloud
+   * servers, so this is what finds small, little-known organisations. Only the result list and the
+   * page text are used, never the model's own answer. Returns nothing when it is unavailable.
+   */
+  private async searchGroq(query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
+    const apiKey = (this.options.groqApiKey ?? process.env.GROQ_API_KEY)?.trim();
+    if (!apiKey) return [];
+    const now = this.options.now ?? Date.now;
+    for (const model of GROQ_SEARCH_MODELS) {
+      if ((this.groqRestUntil.get(model) ?? 0) > now()) continue;
+      try {
+        const response = await this.fetchWithTimeout("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: "user", content: `Search the web once for the query below, open the single best result, then reply only "done".\nQuery: ${query}` }],
+            tools: [{ type: "browser_search" }],
+            tool_choice: "required",
+            reasoning_effort: "low",
+            max_completion_tokens: 600,
+          }),
+        }, signal ? AbortSignal.any([signal, AbortSignal.timeout(6_000)]) : AbortSignal.timeout(6_000));
+        if (!response.ok) {
+          const retryAfter = Number(response.headers.get("retry-after"));
+          const restMs = response.status === 429 && retryAfter > 0 ? retryAfter * 1_000 : 60_000;
+          this.groqRestUntil.set(model, now() + Math.min(restMs, 60 * 60_000));
+          console.warn(`Groq search (${model}) returned HTTP ${response.status}; resting it for a while.`);
+          continue;
+        }
+        return parseGroqSearch(JSON.parse(await readTextLimited(response, this.options.maxResponseBytes ?? 2_000_000)), maxResults);
+      } catch (error) {
+        throwIfAborted(signal);
+        console.warn(`Groq search failed (${error instanceof Error ? error.message : "unknown"}); using the other search engines.`);
+        return [];
+      }
+    }
+    return [];
   }
 
   private async searchDuckDuckGoHtml(query: string, maxResults: number, signal?: AbortSignal): Promise<WebSearchHit[]> {
@@ -595,7 +648,15 @@ function unwrapBingUrl(href: string): string | null {
   }
 }
 
-const STOP_WORDS = new Set(["the", "and", "for", "with", "that", "this", "from", "are", "was", "has", "have", "will", "your", "you", "not", "but", "its", "it's", "into", "about", "official", "news", "check", "fact", "source", "nigeria", "nigerian"]);
+const STOP_WORDS = new Set(["the", "and", "for", "with", "that", "this", "from", "are", "was", "has", "have", "will", "your", "you", "not", "but", "its", "it's", "into", "about", "official", "news", "check", "fact", "source", "nigeria", "nigerian",
+  "what", "what's", "who", "whom", "whose", "when", "where", "which", "why", "how", "does", "did", "can", "could", "would", "should", "tell", "know", "there", "any"]);
+/** "Is X legit?": a page about X answers that without using the word, so these are never required. */
+const JUDGEMENT_WORDS = new Set(["legit", "legitimate", "real", "genuine", "fake", "scam", "trustworthy"]);
+
+/** Short words must start a word: "ILM" is in "ilmnexus.tech", not in "film". */
+function mentions(haystack: string, term: string): boolean {
+  return term.length > 4 ? haystack.includes(term) : new RegExp(`(?<![\\p{L}\\p{N}])${term}`, "u").test(haystack);
+}
 
 function parseBraveKeys(raw: string): string[] {
   return [...new Set(raw.split(/[\s,;]+/).map((key) => key.trim()).filter(Boolean))];
@@ -603,17 +664,19 @@ function parseBraveKeys(raw: string): string[] {
 
 /** Keeps hits that share at least one meaningful query word; drops unrelated filler. */
 export function relevantHits(query: string, hits: WebSearchHit[]): WebSearchHit[] {
-  const terms = query.toLowerCase()
+  const words = query.toLowerCase()
     .replace(/\bsite:\S+/g, " ").replace(/\bOR\b/gi, " ")
     .split(/[^\p{L}\p{N}]+/u)
     .filter((term) => term.length >= 3 && !STOP_WORDS.has(term));
+  const subject = words.filter((word) => !JUDGEMENT_WORDS.has(word));
+  const terms = [...new Set(subject.length ? subject : words)];
   if (terms.length === 0) return hits;
   // When the query names something specific, a result must mention it.
   const anchors = query.replace(/\bsite:\S+/gi, " ").split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= 3 && isAnchorTerm(word)).map((word) => word.toLowerCase());
   return hits.filter((hit) => {
     const haystack = `${hit.title} ${hit.description} ${hit.url}`.toLowerCase();
-    const matches = terms.filter((term) => haystack.includes(term)).length;
-    const anchorsMet = anchors.length === 0 || anchors.some((anchor) => haystack.includes(anchor));
+    const matches = terms.filter((term) => mentions(haystack, term)).length;
+    const anchorsMet = anchors.length === 0 || anchors.some((anchor) => mentions(haystack, anchor));
     // A strong overlap also counts: "CBN" results often spell out "Central Bank of Nigeria".
     return (anchorsMet && matches >= Math.min(2, terms.length)) || matches >= Math.min(3, terms.length + 1);
   });
@@ -640,6 +703,29 @@ function searchKeywords(query: string): string[] {
 /** NERSI, OPay, N50000, CBN: words that name something specific. */
 function isAnchorTerm(word: string): boolean {
   return /\d/.test(word) || /^[A-Z]{2,}$/.test(word) || /^[A-Z][a-z]*[A-Z]/.test(word);
+}
+
+/** Reads the result list (and the text of any page opened) from a Groq browser-search reply. */
+export function parseGroqSearch(body: unknown, maxResults: number): WebSearchHit[] {
+  const choices = isRecord(body) && Array.isArray(body.choices) ? body.choices : [];
+  const message = isRecord(choices[0]) && isRecord(choices[0].message) ? choices[0].message : {};
+  const tools = (Array.isArray(message.executed_tools) ? message.executed_tools : []).filter(isRecord);
+  const opened = new Map<string, string>();
+  for (const tool of tools) {
+    if (tool.type !== "browser.open") continue;
+    const text = asString(tool.output).replace(/^L\d+: ?/gm, "");
+    const url = text.match(/^URL: (\S+)/m)?.[1];
+    if (url) opened.set(url, text.replace(/^URL: .*$/m, "").replace(/\s+/g, " ").trim());
+  }
+  return cleanResults(tools.flatMap((tool) => {
+    const results = isRecord(tool.search_results) && Array.isArray(tool.search_results.results) ? tool.search_results.results : [];
+    return results.filter(isRecord).map((result) => ({
+      title: asString(result.title),
+      url: asString(result.url),
+      description: opened.get(asString(result.url)) || asString(result.content),
+      provider: "groq" as const,
+    }));
+  }), maxResults);
 }
 
 /** Parses Google News' RSS search feed; the publisher's name is kept in the title. */

@@ -2,12 +2,23 @@ import { BufferJSON, initAuthCreds, proto, type AuthenticationState, type Signal
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 const TABLE = "whatsapp_session_store";
+const STORE_TIMEOUT_MS = 20_000;
 
 export function createSessionStoreClient(): SupabaseClient | null {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const secret = (process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY)?.trim();
   if (!url || !secret) return null;
-  return createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } });
+  return createClient(url, secret, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    // Baileys handles messages one at a time and waits for these reads and writes: a request that
+    // never finished would hold up every chat behind it.
+    global: {
+      fetch: (input, init) => fetch(input, {
+        ...init,
+        signal: init?.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(STORE_TIMEOUT_MS)]) : AbortSignal.timeout(STORE_TIMEOUT_MS),
+      }),
+    },
+  });
 }
 
 /** Key/value rows for one WhatsApp session, using the same key names as Baileys' multi-file auth files. */
